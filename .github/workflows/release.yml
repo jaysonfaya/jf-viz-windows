@@ -1,0 +1,48 @@
+# JF VIZ Desktop (JJ DA PLUG): puts the ZIPs of a finished build on a GitHub Release page (one click to download).
+# Runs by itself after "Build JF VIZ Desktop" succeeded on main; by hand: Actions -> "Release JF VIZ Desktop".
+name: Release JF VIZ Desktop
+
+on:
+  workflow_run:
+    workflows: ["Build JF VIZ Desktop"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ID of the build run (empty: the newest successful one)"
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: 1.0.0
+    steps:
+      - name: Find the build
+        id: run
+        run: |
+          ID="${{ github.event.workflow_run.id || inputs.run_id }}"
+          if [ -z "$ID" ]; then
+            ID=$(gh run list -R "$GITHUB_REPOSITORY" -w "Build JF VIZ Desktop" -s success -L 1 --json databaseId -q '.[0].databaseId')
+          fi
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+      - name: Download the ZIPs
+        run: |
+          mkdir dl && cd dl
+          gh run download "${{ steps.run.outputs.id }}" -R "$GITHUB_REPOSITORY"
+          find . -name "*.zip" -exec mv {} . \;
+          ls -la
+      - name: Publish
+        run: |
+          TAG="v$VERSION"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "JF VIZ Desktop $VERSION" \
+              --notes "VST3, VST2 (JF VIZ.dll for MPC 2), AU and Standalone. Installation: LIESMICH.md inside each ZIP." --target "$GITHUB_SHA"
+          gh release upload "$TAG" dl/*.zip -R "$GITHUB_REPOSITORY" --clobber

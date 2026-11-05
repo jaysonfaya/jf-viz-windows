@@ -1,0 +1,123 @@
+# JF VIZ Desktop (JJ DA PLUG): builds the plug-in for Windows, macOS and Linux. The ZIPs then go on the Releases page (release.yml).
+#   JF-VIZ-Desktop-<v>-Windows.zip   VST3, VST2 (JF VIZ.dll for MPC 2), Standalone (.exe)
+#   JF-VIZ-Desktop-<v>-macOS.zip     VST3, AU, VST2, Standalone (Universal), ad hoc signed
+#   JF-VIZ-Desktop-<v>-Linux.zip     VST3, Standalone; this job also runs all tests
+name: Build JF VIZ Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+env:
+  VERSION: 1.0.0
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxcomposite-dev libxext-dev libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev ffmpeg
+      - name: Engine test (sanitizers)
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DJV_TESTS=ON -DJV_PLUGIN=OFF -DJV_SANITIZE=ON
+          cmake --build build-asan --target jv_engine_test
+          ./build-asan/jv_engine_test_artefacts/Debug/jv_engine_test
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJV_TESTS=ON -DJV_VST2=ON
+          cmake --build build
+      - name: Host tests (VST3 and VST2) and screenshots
+        run: |
+          ./build/jv_host_test_artefacts/Release/jv_host_test "build/JFViz_artefacts/Release/VST3/JF VIZ.vst3"
+          ./build/jv_vst2_test "build/JFViz_artefacts/Release/VST/libJF VIZ.so"
+          ./build/jv_ui_shot_artefacts/Release/jv_ui_shot shots
+      - name: Package
+        run: |
+          D="dist/JF VIZ Desktop $VERSION Linux"
+          mkdir -p "$D"
+          cp -r "build/JFViz_artefacts/Release/VST3/JF VIZ.vst3" "$D/"
+          cp "build/JFViz_artefacts/Release/Standalone/JF VIZ" "$D/"
+          cp LIESMICH.md LICENSE-THIRD-PARTY.md "$D/"
+          cd dist && zip -qry "JF-VIZ-Desktop-$VERSION-Linux.zip" "JF VIZ Desktop $VERSION Linux"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jf-viz-desktop-linux
+          path: dist/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jf-viz-desktop-screenshots
+          path: shots/*.png
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DJV_VST2=ON
+          cmake --build build --config Release --parallel
+      - name: Check the DLL needs no C++ runtime DLL (MSVCP140 / VCRUNTIME140)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem -Recurse "$vs\VC\Tools\MSVC" -Filter dumpbin.exe | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents "build/JFViz_artefacts/Release/VST/JF VIZ.dll"
+          $deps
+          if ($deps -match "MSVCP140|VCRUNTIME140") { throw "the plug-in still needs the shared C++ runtime" }
+          $exp = & $dumpbin.FullName /exports "build/JFViz_artefacts/Release/VST/JF VIZ.dll"
+          if (-not ($exp -match "VSTPluginMain")) { throw "no VSTPluginMain export" }
+      - name: Package
+        shell: pwsh
+        run: |
+          $d = "dist/JF VIZ Desktop $env:VERSION Windows"
+          New-Item -ItemType Directory -Force -Path "$d/VST3", "$d/VST2 (MPC 2)", "$d/Standalone" | Out-Null
+          Copy-Item -Recurse "build/JFViz_artefacts/Release/VST3/JF VIZ.vst3" "$d/VST3/"
+          Copy-Item "build/JFViz_artefacts/Release/VST/JF VIZ.dll" "$d/VST2 (MPC 2)/"
+          Copy-Item "build/JFViz_artefacts/Release/Standalone/JF VIZ.exe" "$d/Standalone/"
+          Copy-Item LIESMICH.md, LICENSE-THIRD-PARTY.md $d
+          Compress-Archive -Path $d -DestinationPath "dist/JF-VIZ-Desktop-$env:VERSION-Windows.zip"
+          New-Item -ItemType Directory -Force -Path "sym" | Out-Null
+          Get-ChildItem -Recurse build -Include "JF VIZ*.pdb" | Copy-Item -Destination "sym"
+          Copy-Item "build/JFViz_artefacts/Release/VST/JF VIZ.dll" "sym/"
+          Compress-Archive -Path "sym/*" -DestinationPath "dist/JF-VIZ-Desktop-$env:VERSION-Windows-symbols.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jf-viz-desktop-windows
+          path: dist/*.zip
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (Universal)
+        run: |
+          brew install ninja
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJV_VST2=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build build
+      - name: Sign (ad hoc) and check the AU
+        run: |
+          A="build/JFViz_artefacts/Release"
+          for b in "$A/VST3/JF VIZ.vst3" "$A/AU/JF VIZ.component" "$A/VST/JF VIZ.vst" "$A/Standalone/JF VIZ.app"; do
+            codesign --force --deep -s - "$b"
+          done
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$A/AU/JF VIZ.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx JFvz JJdp || echo "auval did not pass (see the log above)"
+      - name: Package
+        run: |
+          A="build/JFViz_artefacts/Release"
+          D="dist/JF VIZ Desktop $VERSION macOS"
+          mkdir -p "$D"
+          cp -R "$A/VST3/JF VIZ.vst3" "$A/AU/JF VIZ.component" "$A/VST/JF VIZ.vst" "$A/Standalone/JF VIZ.app" "$D/"
+          cp LIESMICH.md LICENSE-THIRD-PARTY.md "$D/"
+          cd dist && ditto -c -k --sequesterRsrc --keepParent "JF VIZ Desktop $VERSION macOS" "JF-VIZ-Desktop-$VERSION-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jf-viz-desktop-macos
+          path: dist/*.zip

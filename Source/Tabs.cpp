@@ -361,10 +361,10 @@ private:
     int layer = 0, lastIdx = -1, tick = 0;
     bool lastEdited = false;
     juce::OwnedArray<Btn> layerBtns;
-    layer_t clip {};
-    bool hasClip = false;
-    Btn copyB { "COPY LAYER", [this] { clip = ctx.core.getPreset().L[layer]; hasClip = true; } },
-        pasteB { "PASTE LAYER", [this] { if (hasClip) { ctx.core.editLayer (layer, [this] (layer_t& l) { l = clip; }); load(); } } },
+    layer_t copied {};
+    bool hasCopy = false;
+    Btn copyB { "COPY LAYER", [this] { copied = ctx.core.getPreset().L[layer]; hasCopy = true; } },
+        pasteB { "PASTE LAYER", [this] { if (hasCopy) { ctx.core.editLayer (layer, [this] (layer_t& l) { l = copied; }); load(); } } },
         clearB { "CLEAR LAYER", [this] { ctx.core.editLayer (layer, [] (layer_t& l) { layer_default (&l, LT_OFF); }); load(); } };
     void loadButtons (const preset_t& p)
     {

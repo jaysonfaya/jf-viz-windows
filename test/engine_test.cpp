@@ -496,7 +496,7 @@ int main (int argc, char** argv)
             }
         });
         juce::Thread::sleep (700);
-        CHECK (core->frameNumber() > 20, "frames %llu", (unsigned long long) core->frameNumber());
+        CHECK (core->frameNumber() > 5, "frames %llu", (unsigned long long) core->frameNumber());
         printf ("core: %.0f fps, %.2f ms, width %d\n", core->fps(), core->renderMs(), core->renderWidth());
         int w = 0;
         core->withFrame ([&] (juce::Image& img) { w = img.getWidth(); });

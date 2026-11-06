@@ -94,7 +94,40 @@ int main (int argc, char** argv)
         ed.reset();
         inst->releaseResources();
     }
+    /* JF VIZ PADS (an instrument, separate DLL) gets the MIDI and passes it to JF VIZ: like MPC 2 */
+    if (argc >= 3)
+    {
+        juce::OwnedArray<juce::PluginDescription> pd;
+        fmt.findAllTypesForFile (pd, argv[2]);
+        CHECK (pd.size() == 1 && pd[0]->isInstrument && pd[0]->name == "JF VIZ PADS", "JF VIZ PADS description");
+        juce::String err;
+        auto viz = fmt.createInstanceFromDescription (d, 48000, 512, err);
+        auto pads = pd.isEmpty() ? nullptr : fmt.createInstanceFromDescription (*pd[0], 48000, 512, err);
+        CHECK (viz && pads, "both instances: %s", err.toRawUTF8());
+        if (viz && pads)
+        {
+            viz->prepareToPlay (48000, 512);
+            pads->prepareToPlay (48000, 512);
+            juce::AudioBuffer<float> b (2, 512);
+            juce::MidiBuffer none, m;
+            for (int k = 0; k < 40; k++)
+            {
+                b.clear();
+                m.clear();
+                if (k == 20) m.addEvent (juce::MidiMessage::noteOn (1, 37, (juce::uint8) 100), 10);
+                if (k == 22) m.addEvent (juce::MidiMessage::noteOff (1, 37), 10);
+                pads->processBlock (b, m);
+                CHECK (b.getMagnitude (0, 512) == 0.0f || k != 21, "PADS is silent");
+                juce::AudioBuffer<float> v (2, 512);
+                v.clear();
+                viz->processBlock (v, none);
+                juce::Thread::sleep (30);
+            }
+            juce::Thread::sleep (300);
+        }
+    }
     auto log = root.getChildFile ("log.txt");
+    if (argc >= 3) CHECK (log.loadFileAsString().contains ("pad bus: first note from JF VIZ PADS (ch 1 note 37)"), "JF VIZ got the pad from JF VIZ PADS");
     CHECK (log.loadFileAsString().contains ("first audio block"), "log.txt written");
     printf ("%s: %d checks, %d failed\n", fails ? "FAILED" : "PASSED", checks, fails);
     return fails ? 1 : 0;

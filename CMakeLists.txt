@@ -3,7 +3,7 @@
 #   cmake --build build --config Release
 # Options: JV_VST2=ON builds the VST2 plug-in from the freely written ABI in vst2abi/. JV_TESTS=ON builds the tests.
 cmake_minimum_required(VERSION 3.22)
-project(JFVizDesktop VERSION 1.1.0 LANGUAGES C CXX)
+project(JFVizDesktop VERSION 1.2.0 LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,7 @@ set(JV_CORE_SOURCES
   Source/VizEngine.cpp
   Source/Analyzer.cpp
   Source/Clip.cpp
+  Source/PadBus.cpp
   Source/Recorder.cpp
   Source/VizCore.cpp)
 
@@ -132,13 +133,42 @@ if(JV_PLUGIN)
       juce::juce_recommended_config_flags
       juce::juce_recommended_lto_flags
       juce::juce_recommended_warning_flags)
+
+  # JF VIZ PADS: an instrument that passes the track's notes to JF VIZ (MPC 2 sends MIDI only to instruments)
+  juce_add_plugin(JFVizPads
+    PRODUCT_NAME "JF VIZ PADS"
+    COMPANY_NAME "JJ DA PLUG"
+    BUNDLE_ID "com.jjdaplug.jfvizpads"
+    PLUGIN_MANUFACTURER_CODE JJdp
+    PLUGIN_CODE JFvp
+    FORMATS ${JV_FORMATS}
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Instrument
+    VST2_CATEGORY kPlugCategSynth
+    AU_MAIN_TYPE kAudioUnitType_MusicDevice
+    MICROPHONE_PERMISSION_ENABLED FALSE
+    VERSION ${PROJECT_VERSION})
+  target_sources(JFVizPads PRIVATE Source/PadsPlugin.cpp Source/PadBus.cpp)
+  target_compile_definitions(JFVizPads PUBLIC ${JV_COMMON_DEFS})
+  target_link_libraries(JFVizPads
+    PRIVATE JFVizData juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(JFVizPads PRIVATE rt)
+    target_link_libraries(JFViz PRIVATE rt)
+  endif()
 endif()
 
 if(JV_TESTS)
   # the engine, presets, analyser, clips, recorder and export without a host
   juce_add_console_app(jv_engine_test PRODUCT_NAME "jv_engine_test")
   target_sources(jv_engine_test PRIVATE test/engine_test.cpp ${JV_CORE_SOURCES})
-  target_compile_definitions(jv_engine_test PRIVATE ${JV_COMMON_DEFS} JucePlugin_VersionString="1.1.0")
+  target_compile_definitions(jv_engine_test PRIVATE ${JV_COMMON_DEFS} JucePlugin_VersionString="1.2.0")
   target_include_directories(jv_engine_test PRIVATE Source)
   target_link_libraries(jv_engine_test PRIVATE JFVizData juce::juce_audio_formats juce::juce_audio_basics juce::juce_graphics juce::juce_core
     PUBLIC juce::juce_recommended_config_flags)
@@ -162,7 +192,7 @@ endif()
 if(JV_TESTS AND JV_PLUGIN)
   juce_add_console_app(jv_ui_shot PRODUCT_NAME "jv_ui_shot")
   target_sources(jv_ui_shot PRIVATE test/ui_shot.cpp ${JV_CORE_SOURCES} Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Ui.cpp Source/Tabs.cpp)
-  target_compile_definitions(jv_ui_shot PRIVATE ${JV_COMMON_DEFS} JucePlugin_VersionString="1.1.0" JucePlugin_Name="JF VIZ")
+  target_compile_definitions(jv_ui_shot PRIVATE ${JV_COMMON_DEFS} JucePlugin_VersionString="1.2.0" JucePlugin_Name="JF VIZ")
   target_include_directories(jv_ui_shot PRIVATE Source)
   target_link_libraries(jv_ui_shot PRIVATE JFVizData juce::juce_audio_utils juce::juce_audio_formats PUBLIC juce::juce_recommended_config_flags)
 endif()

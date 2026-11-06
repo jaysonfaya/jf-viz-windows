@@ -677,7 +677,7 @@ public:
         g.setColour (col::dim);
         g.setFont (sans (14));
         g.drawFittedText ("MIDI TO JF VIZ: NOTES 36-51 (C1-D#2) = PADS 1-16 ON ANY CHANNEL, OR LEARN YOUR CONTROLLER. FX 15 = FREEZE, 16 = BLACKOUT (ON/OFF).\n"
-                          "MPC 2 / DAW: SEND A MIDI TRACK TO THE TRACK WITH JF VIZ. CLICKING A PAD WORKS TOO.\n"
+                          "MPC 2: LOAD \"JF VIZ PADS\" AS A PLUG-IN PROGRAM ON THE TRACK WITH YOUR PADS - IT PASSES THEM TO JF VIZ. CLICKING A PAD WORKS TOO.\n"
                           "LEARN: HIT PAD 1, 2, 3 ... ONE AFTER THE OTHER. IN LEARN, CLICK A PAD TO LEARN ONLY THAT ONE.",
                           660, 186, 608, 84, juce::Justification::topLeft, 5);
     }

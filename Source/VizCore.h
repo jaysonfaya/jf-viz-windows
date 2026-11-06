@@ -5,6 +5,7 @@
 #include "Clip.h"
 #include "Recorder.h"
 #include "VizEngine.h"
+#include "PadBus.h"
 #include <juce_graphics/juce_graphics.h>
 #include <functional>
 #include <mutex>
@@ -146,6 +147,9 @@ private:
     Note notes[256];
     struct Map { int ch = -1, note = -1; };
     Map padMap[NUM_PADS];
+    padbus::Reader bus;
+    bool busSeen = false;
+    int pullBus (Note* out, int max);   // render thread: notes from JF VIZ PADS
     std::atomic<int> padMode { PM_FX }, learnPad { -1 };
     int lastNoteFor[NUM_PADS] = {};
     bool learnOne = false;

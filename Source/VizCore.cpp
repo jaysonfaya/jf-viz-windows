@@ -102,6 +102,11 @@ void Core::run()
                 else if (sc.blockSize2 > 0) nt = notes[sc.startIndex2];
                 if (learnPad.load() >= 0) handleNote (nt);
             }
+            {
+                Note bn[64];
+                int nb = pullBus (bn, 64);
+                for (int i = 0; i < nb; i++) if (learnPad.load() >= 0) handleNote (bn[i]);
+            }
             {   /* the host moves the PRESET parameter (automation, program change) also while no window is open */
                 float pv = macroValue (M_PRESET);
                 std::lock_guard<std::mutex> g (engMx);
@@ -133,6 +138,11 @@ void Core::frame (float dt)
         if (sc.blockSize1 > 0) nt = notes[sc.startIndex1];
         else if (sc.blockSize2 > 0) nt = notes[sc.startIndex2];
         handleNote (nt);
+    }
+    {
+        Note bn[64];
+        int nb = pullBus (bn, 64);
+        for (int i = 0; i < nb; i++) handleNote (bn[i]);
     }
     float m[NUM_MACROS];
     bool moved = false;
@@ -195,6 +205,15 @@ void Core::frame (float dt)
         if (msAvg.load() < budget * 0.28f) { if (++fastFrames > tf * 4 && autoLevel < Q_HIGH) { autoLevel++; fastFrames = 0; } }
         else fastFrames = 0;
     }
+}
+
+int Core::pullBus (Note* out, int max)
+{
+    PadNote pn[64];
+    int n = bus.read (pn, juce::jmin (max, 64));
+    for (int i = 0; i < n; i++) out[i] = { pn[i].ch, pn[i].note, pn[i].vel };
+    if (n > 0 && ! busSeen) { busSeen = true; jv::logStep ("pad bus: first note from JF VIZ PADS (ch %d note %d)", pn[0].ch, pn[0].note); }
+    return n;
 }
 
 void Core::handleNote (const Note& n)

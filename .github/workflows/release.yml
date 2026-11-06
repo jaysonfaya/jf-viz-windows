@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: 1.1.0
+      VERSION: 1.2.0
     steps:
       - name: Find the build
         id: run

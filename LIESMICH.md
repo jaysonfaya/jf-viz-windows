@@ -1,12 +1,12 @@
-# JF VIZ Desktop 1.1.0 (JJ DA PLUG)
+# JF VIZ Desktop 1.2.0 (JJ DA PLUG)
 
 Audio-reaktiver Visualizer als Plugin für den PC: VST2 (für MPC 2), VST3, AU und Standalone. Ab 1.1.0 läuft darin **dieselbe Engine wie in JF VIZ auf der MPC Live**: dieselben 66 Presets (plus INIT), dieselben Formen, Farben und Effekte. Presets sind austauschbar.
 
 ## Installieren
 
 **Windows**
-- **MPC 2 (lädt nur VST2):** `VST2 (MPC 2)/JF VIZ.dll` in deinen VST-Ordner kopieren, z. B. `C:\Program Files\VSTPlugins`. Danach in MPC 2 unter Preferences > Plugins den Ordner scannen.
-- **VST3 (Ableton, FL Studio, Cubase, Studio One …):** `VST3/JF VIZ.vst3` nach `C:\Program Files\Common Files\VST3` kopieren.
+- **MPC 2 (lädt nur VST2):** `VST2 (MPC 2)/JF VIZ.dll` und `JF VIZ PADS.dll` in deinen VST-Ordner kopieren, z. B. `C:\Program Files\VSTPlugins`. Danach in MPC 2 unter Preferences > Plugins den Ordner scannen.
+- **VST3 (Ableton, FL Studio, Cubase, Studio One …):** `VST3/JF VIZ.vst3` und `JF VIZ PADS.vst3` nach `C:\Program Files\Common Files\VST3` kopieren.
 - **Standalone:** `Standalone/JF VIZ.exe` direkt starten. Den Ton bekommt es über den Audio-Eingang (Einstellungen oben links).
 
 **macOS:** `JF VIZ.vst3` nach `~/Library/Audio/Plug-Ins/VST3`, `JF VIZ.component` nach `~/Library/Audio/Plug-Ins/Components`.
@@ -23,7 +23,16 @@ JF VIZ ist ein **Insert-Effekt**. Leg es auf den Master oder auf eine Spur. Der 
   - Ein Pad spielt ein Stück, als ONE SHOT, LOOP oder GATE. Dazu gibt es Tempo, Deckkraft und Rückwärts.
   - Liegt kein Clip-Layer im Preset, kommt der Clip darüber (MIX, ADD, SCREEN, KEY).
   - AVI mit MJPEG (z. B. Bit-Ripper-Aufnahmen) geht ohne ffmpeg. Für MP4, MOV, GIF usw. lädt INSTALL FFMPEG ffmpeg herunter (Windows/macOS).
-- **PADS:** MIDI-Noten 36–51 sind die Pads 1–16, auf jedem Kanal. LEARN 1–16 lernt deinen Controller Pad für Pad. Die Modi sind CLIP SLICES, SCENE SEQ, PRESETS und FX. FX 15 ist FREEZE, FX 16 BLACKOUT (beide schalten ein und aus). In MPC 2 eine MIDI-Spur auf die Spur mit JF VIZ schicken.
+- **PADS:** MIDI-Noten 36–51 sind die Pads 1–16, auf jedem Kanal. LEARN 1–16 lernt deinen Controller Pad für Pad. Die Modi sind CLIP SLICES, SCENE SEQ, PRESETS und FX. FX 15 ist FREEZE, FX 16 BLACKOUT (beide schalten ein und aus).
+
+## Pads in MPC 2: JF VIZ PADS
+
+MPC 2 schickt MIDI nur an Instrumente, nicht an einen Insert-Effekt. Deshalb gibt es kein „JF VIZ“ als MIDI-Ziel. Dafür ist **JF VIZ PADS** da:
+1. JF VIZ als Insert auf den Master (oder eine Spur) legen.
+2. Ein neues Programm vom Typ **Plugin** anlegen und darin **JF VIZ PADS** wählen.
+3. Auf diesem Programm die Pads spielen (oder eine MIDI-Spur damit). JF VIZ PADS macht keinen Ton und gibt jeden Schlag an JF VIZ weiter.
+
+Das geht in jeder DAW so, auch wenn mehrere JF VIZ laufen: alle bekommen die Pads.
 - **REC:** nimmt den Ton und alles auf, was du machst. EXPORT rechnet das neu in voller Qualität: 1080p, 720p, 9:16 (Reels), 1:1 oder 4:5, mit 30 oder 60 fps. Mit ffmpeg entsteht eine MP4-Datei, sonst eine AVI. Die Dateien landen in `Dokumente/JJ DA PLUG/JF VIZ/Exports`.
 
 ## Presets zwischen MPC und PC

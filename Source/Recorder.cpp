@@ -163,12 +163,22 @@ private:
 static void applyEvent (Engine& eng, const juce::var& e)
 {
     auto type = e["type"].toString();
-    if (type == "pulse") eng.padPulse ((float) (double) e["vel"]);
-    else if (type == "fx") eng.triggerFx ((int) e["fx"], (float) (double) e["vel"]);
-    else if (type == "slice") eng.clipJump ((int) e["slice"]);
-    else if (type == "next") eng.clipNextSlice();
-    else if (type == "preset") { Preset p; if (p.fromJson (e["json"].toString().toStdString())) eng.setPreset (p); }
-    else if (type == "edit") { Preset p; if (p.fromJson (e["json"].toString().toStdString())) eng.edit() = p; }
+    if (type == "pad") eng.pad ((int) e["pad"], (float) (double) e["vel"]);
+    else if (type == "slice")
+    {
+        auto& v = eng.state();
+        int m = v.pad_mode;
+        v.pad_mode = PM_CLIP;
+        eng.pad ((int) e["slice"], 1.0f);
+        v.pad_mode = m; v.held = 0;
+    }
+    else if (type == "preset" || type == "edit") { preset_t p; if (presetFromText (p, e["text"].toString().toStdString())) eng.setPreset (p); }
+    else if (type == "vs")
+    {
+        auto k = e["k"].toString(), v = e["v"].toString();
+        if (k == "chop") eng.setChop (v.getIntValue());
+        else vs_apply (&eng.state(), k.toRawUTF8(), v.toRawUTF8());
+    }
     else if (type == "macros")
     {
         if (auto* a = e["m"].getArray())
@@ -199,13 +209,15 @@ bool Exporter::renderTake (const juce::File& take, int W, int H, int fps, const 
     Engine eng;
     eng.setSize (W, H);
     eng.seed (12345);
-    Preset p;
-    p.fromJson (info["preset"].toString().toStdString());
-    eng.setPreset (p);
+    {
+        auto& v = eng.state();
+        vs_parse (&v, info["state"].toString().toRawUTF8());
+    }
     applyEvent (eng, info["startMacros"]);
     if (info["clip"].toString().isNotEmpty()) eng.setClip (ClipData::open (juce::File (info["clip"].toString())));
     Analyzer an;
     an.prepare (sr);
+    an.setSensitivity (eng.sensitivity());
     auto* evs = info["events"].getArray();
     int ev = 0;
 
@@ -233,7 +245,8 @@ bool Exporter::renderTake (const juce::File& take, int W, int H, int fps, const 
         {
             if (buf.getNumSamples() < n) buf.setSize (2, n);
             rd->read (&buf, 0, n, pos, true, true);
-            an.process (buf.getReadPointer (0), buf.getReadPointer (1), n);
+            an.push (buf.getReadPointer (0), buf.getReadPointer (1), n);
+            an.pull();
             if (avi)
             {
                 pcm.resize ((size_t) n * 2);
@@ -244,8 +257,10 @@ bool Exporter::renderTake (const juce::File& take, int W, int H, int fps, const 
         }
         double tNow = (f + 1) / (double) fps;
         while (evs && ev < evs->size() && (double) evs->getReference (ev)["t"] <= tNow) applyEvent (eng, evs->getReference (ev++));
-        eng.step (1.0f / fps, an.snapshot());
-        eng.render();
+        an.setSensitivity (eng.sensitivity());
+        viz_in_t in;
+        an.read (in, 1.0f / fps);
+        eng.frame (1.0f / fps, in);
         {
             juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
             const uint32_t* px = eng.pixels();

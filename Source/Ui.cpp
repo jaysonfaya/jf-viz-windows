@@ -284,7 +284,7 @@ void VizView::paint (juce::Graphics& g)
             g.fillRoundedRectangle (box, 14);
             g.setColour (juce::Colours::white.withAlpha (a));
             g.setFont (bebas (34));
-            juce::String val = m == M_PRESET ? core.currentName() : juce::String (juce::roundToInt (v * 100)) + " %";
+            juce::String val = m == M_PRESET ? core.currentName() : juce::String::fromUTF8 (macroText (m, v).c_str());
             g.drawText (juce::String (MACRO_NAMES[m]) + "   " + val, box.withHeight (54).toNearestInt(), juce::Justification::centred);
             auto bar = box.reduced (28, 0).withTop (box.getY() + 60).withHeight (10);
             g.setColour (col::line.withAlpha (a));

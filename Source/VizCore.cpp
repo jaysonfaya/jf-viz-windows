@@ -18,13 +18,13 @@ static void ensureLogo()
         if (! img.isValid()) return;
         if (img.getHeight() > 512) img = img.rescaled (img.getWidth() * 512 / img.getHeight(), 512, juce::Graphics::highResamplingQuality);
         img = img.convertedToFormat (juce::Image::ARGB);
-        auto m = std::make_shared<Mask>();
-        m->w = img.getWidth(); m->h = img.getHeight();
-        m->a.resize ((size_t) (m->w * m->h));
+        static std::vector<uint8_t> mask;   /* lives as long as the DLL: the renderer keeps the pointer */
+        int w = img.getWidth(), h = img.getHeight();
+        mask.resize ((size_t) (w * h));
         juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
-        for (int y = 0; y < m->h; y++)
-            for (int x = 0; x < m->w; x++) m->a[(size_t) (y * m->w + x)] = bd.getPixelColour (x, y).getAlpha();
-        setLogoMask (m);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) mask[(size_t) (y * w + x)] = bd.getPixelColour (x, y).getAlpha();
+        setLogoMask (mask.data(), w, h);
     });
 }
 
@@ -32,11 +32,17 @@ Core::Core (std::atomic<float>* const* mp, std::function<void (float)> spp) : ju
 {
     for (int i = 0; i < NUM_MACROS; i++) { macroParams[i] = mp ? mp[i] : nullptr; lastMacros[i] = macroDefault (i); }
     ensureLogo();
-    for (auto& p : factoryPresets()) list.push_back ({ p, false, {} });
+    {
+        PresetEntry e;
+        initPreset (&e.p);
+        list.push_back (e);
+        for (int i = 0; i < preset_factory_count(); i++) { preset_factory (i, &e.p); list.push_back (e); }
+    }
     nFactory = (int) list.size();
     reloadUserPresets();
     for (int i = 0; i < NUM_PADS; i++) padMap[i] = { -1, 36 + i };
     eng.setPreset (list[0].p);
+    eng.state().pad_mode = PM_FX;
     an.prepare (48000);
     lastPresetParam = macroValue (M_PRESET);
     startThread (juce::Thread::Priority::normal);
@@ -58,7 +64,7 @@ void Core::prepare (double sampleRate)
 void Core::audio (const float* const* ch, int numCh, int n)
 {
     if (numCh <= 0 || n <= 0) return;
-    an.process (ch[0], numCh > 1 ? ch[1] : nullptr, n);
+    an.push (ch[0], numCh > 1 ? ch[1] : nullptr, n);
     rec.audio (ch, numCh, n);
 }
 
@@ -154,18 +160,19 @@ void Core::frame (float dt)
         if (editPending && rec.recording() && now - lastEditLog > 0.15)
         {
             lastEditLog = now; editPending = false;
-            auto js = juce::String::fromUTF8 (eng.preset().toJson().c_str());
-            logEvent ("edit", [&] (juce::DynamicObject& o) { o.setProperty ("json", js); });
+            auto txt = juce::String::fromUTF8 (presetText (eng.preset()).c_str());
+            logEvent ("edit", [&] (juce::DynamicObject& o) { o.setProperty ("text", txt); });
         }
         eng.setSize (w, h);
         eng.setMacros (m);
         an.setSensitivity (eng.sensitivity());
-        const Features& f = an.snapshot();
-        levelNow = f.level;
-        uint32_t hs[3] = { f.kicks, f.snares, f.hats };
-        for (int k = 0; k < 3; k++) if (hs[k] != seenHits[k]) { seenHits[k] = hs[k]; hitAt[k] = now; }
-        eng.step (dt, f);
-        eng.render();
+        an.pull();
+        viz_in_t in;
+        an.read (in, dt);
+        levelNow = in.level;
+        int hs[3] = { in.kick_hit, in.snare_hit, in.hat_hit };
+        for (int k = 0; k < 3; k++) if (hs[k] > 0) hitAt[k] = now;
+        eng.frame (dt, in);
         if (! back.isValid() || back.getWidth() != w || back.getHeight() != h) back = juce::Image (juce::Image::ARGB, w, h, false);
         juce::Image::BitmapData bd (back, juce::Image::BitmapData::writeOnly);
         const uint32_t* px = eng.pixels();
@@ -196,6 +203,7 @@ void Core::handleNote (const Note& n)
     int lp = learnPad.load();
     if (lp >= 0)
     {
+        if (n.vel <= 0) return;
         std::lock_guard<std::mutex> g (padMx);
         if (n.note == lastLearnNote && now - lastLearnAt < 0.08) return;   // one hit reported twice
         lastLearnNote = n.note; lastLearnAt = now;
@@ -217,8 +225,13 @@ void Core::handleNote (const Note& n)
         std::lock_guard<std::mutex> g (padMx);
         for (int j = 0; j < NUM_PADS && pad < 0; j++)
             if (padMap[j].note == n.note && (padMap[j].ch < 0 || padMap[j].ch == n.ch)) pad = j;
-        padStat = pad < 0 ? "CH " + juce::String (n.ch) + " NOTE " + juce::String (n.note) + "  NOT A PAD"
-                          : "PAD " + juce::String (pad + 1) + "  (CH " + juce::String (n.ch) + " NOTE " + juce::String (n.note) + ")";
+        if (n.vel > 0)
+        {
+            if (pad >= 0 && n.note == lastLearnNote && now - lastLearnAt < 0.02) return;   // one hit reported twice
+            lastLearnNote = n.note; lastLearnAt = now;
+            padStat = pad < 0 ? "CH " + juce::String (n.ch) + " NOTE " + juce::String (n.note) + "  NOT A PAD"
+                              : "PAD " + juce::String (pad + 1) + "  (CH " + juce::String (n.ch) + " NOTE " + juce::String (n.note) + ")";
+        }
     }
     if (pad >= 0)
     {
@@ -229,41 +242,34 @@ void Core::handleNote (const Note& n)
 
 void Core::triggerPad (int pad, float vel)
 {
-    { std::lock_guard<std::mutex> g (padMx); padHitAt[pad] = nowSec(); }
-    eng.padPulse (vel);
-    logEvent ("pulse", [&] (juce::DynamicObject& o) { o.setProperty ("vel", vel); });
-    switch (padMode.load())
+    if (vel > 0) { std::lock_guard<std::mutex> g (padMx); padHitAt[pad] = nowSec(); }
+    if (padMode.load() == PM_PRESET)
     {
-        case PM_SLICES:
-            eng.clipJump (pad);
-            logEvent ("slice", [&] (juce::DynamicObject& o) { o.setProperty ("slice", pad); });
-            break;
-        case PM_SCENESEQ:
-            eng.clipNextSlice();
-            logEvent ("slice", [&] (juce::DynamicObject& o) { o.setProperty ("slice", eng.clipSlice()); });
-            break;
-        case PM_PRESETS:
-        {
-            juce::String cat;
-            { std::lock_guard<std::mutex> g (padMx); cat = bankCategory; }
-            int k = 0;
-            for (int i = 0; i < (int) list.size(); i++)
-                if (juce::String (list[(size_t) i].p.category) == cat || (cat == "USER" && list[(size_t) i].user))
-                {
-                    if (k == pad) { loadIndex (i); break; }
-                    k++;
-                }
-            break;
-        }
-        default:
-            if (pad == 15) { loadIndex (1 + (int) (juce::Random::getSystemRandom().nextInt (juce::jmax (1, (int) list.size() - 1)))); }
-            else
+        if (vel <= 0) return;
+        eng.pad (pad, vel);   /* the PADS source still pulses */
+        logEvent ("pad", [&] (juce::DynamicObject& o) { o.setProperty ("pad", pad); o.setProperty ("vel", vel); });
+        juce::String cat;
+        { std::lock_guard<std::mutex> g (padMx); cat = bankCategory; }
+        int k = 0;
+        for (int i = 0; i < (int) list.size(); i++)
+            if (list[(size_t) i].category() == cat)
             {
-                eng.triggerFx (pad, vel);
-                logEvent ("fx", [&] (juce::DynamicObject& o) { o.setProperty ("fx", pad); o.setProperty ("vel", vel); });
+                if (k == pad) { loadIndex (i); break; }
+                k++;
             }
-            break;
+        return;
     }
+    eng.pad (pad, vel);
+    logEvent ("pad", [&] (juce::DynamicObject& o) { o.setProperty ("pad", pad); o.setProperty ("vel", vel); });
+}
+
+void Core::setPadMode (int m)
+{
+    m = juce::jlimit (0, PM_COUNT - 1, m);
+    std::lock_guard<std::mutex> g (engMx);
+    padMode = m;
+    eng.state().pad_mode = m;
+    logEvent ("vs", [&] (juce::DynamicObject& o) { o.setProperty ("k", "pad_mode"); o.setProperty ("v", m); });
 }
 
 void Core::loadIndex (int i)
@@ -274,8 +280,8 @@ void Core::loadIndex (int i)
     curIndex = i;
     { std::lock_guard<std::mutex> g (padMx); curName = list[(size_t) i].p.name; }
     edited = false;
-    auto js = juce::String::fromUTF8 (list[(size_t) i].p.toJson().c_str());
-    logEvent ("preset", [&] (juce::DynamicObject& o) { o.setProperty ("json", js); });
+    auto txt = juce::String::fromUTF8 (presetText (list[(size_t) i].p).c_str());
+    logEvent ("preset", [&] (juce::DynamicObject& o) { o.setProperty ("text", txt); });
 }
 
 void Core::logEvent (const char* type, std::function<void (juce::DynamicObject&)> fill)
@@ -326,16 +332,24 @@ void Core::randomPreset()
     selectPreset (i);
 }
 
-Preset Core::getPreset()
+preset_t Core::getPreset()
 {
     std::lock_guard<std::mutex> g (engMx);
     return eng.preset();
 }
 
-void Core::editPreset (const std::function<void (Preset&)>& f)
+void Core::editField (const char* key, const juce::String& value)
 {
     std::lock_guard<std::mutex> g (engMx);
-    f (eng.edit());
+    preset_set_field (&eng.preset(), key, value.toRawUTF8());
+    edited = true;
+    editPending = true;
+}
+
+void Core::editLayer (int layer, const std::function<void (layer_t&)>& f)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    f (eng.preset().L[juce::jlimit (0, NLAYERS - 1, layer)]);
     edited = true;
     editPending = true;
 }
@@ -349,16 +363,15 @@ bool Core::saveUserPreset (const juce::String& name)
 {
     auto nm = safeName (name);
     if (nm.isEmpty()) return false;
-    Preset p = getPreset();
-    p.name = nm.toStdString();
-    p.category = "USER";
+    preset_t p = getPreset();
+    snprintf (p.name, sizeof p.name, "%s", nm.toRawUTF8());
     presetsDir().createDirectory();
-    auto f = presetsDir().getChildFile (nm + ".jfviz");
-    if (! f.replaceWithText (juce::String::fromUTF8 (p.toJson().c_str()))) return false;
+    auto f = presetsDir().getChildFile (nm + ".jfv");
+    if (! f.replaceWithText (juce::String::fromUTF8 (presetText (p).c_str()))) return false;
     reloadUserPresets();
     std::lock_guard<std::mutex> g (engMx);
     for (int i = nFactory; i < (int) list.size(); i++)
-        if (list[(size_t) i].file == f) { curIndex = i; { std::lock_guard<std::mutex> g2 (padMx); curName = p.name; } edited = false; break; }
+        if (list[(size_t) i].file == f) { curIndex = i; { std::lock_guard<std::mutex> g2 (padMx); curName = nm.toStdString(); } edited = false; break; }
     return true;
 }
 
@@ -373,16 +386,16 @@ bool Core::deleteUserPreset (int index)
 void Core::reloadUserPresets()
 {
     std::vector<PresetEntry> users;
-    for (auto& f : presetsDir().findChildFiles (juce::File::findFiles, false, "*.jfviz"))
+    /* .jfv = the MPC version's preset files (U01.jfv ...): they can be copied over as they are */
+    for (auto& f : presetsDir().findChildFiles (juce::File::findFiles, false, "*.jfv"))
     {
         PresetEntry e;
-        if (! e.p.fromJson (f.loadFileAsString().toStdString())) continue;
+        if (! presetFromText (e.p, f.loadFileAsString().toStdString())) continue;
         e.user = true; e.file = f;
-        e.p.category = "USER";
-        if (e.p.name.empty()) e.p.name = f.getFileNameWithoutExtension().toStdString();
+        if (e.p.name[0] == 0) snprintf (e.p.name, sizeof e.p.name, "%s", f.getFileNameWithoutExtension().toRawUTF8());
         users.push_back (e);
     }
-    std::sort (users.begin(), users.end(), [] (auto& a, auto& b) { return juce::String (a.p.name).compareNatural (juce::String (b.p.name)) < 0; });
+    std::sort (users.begin(), users.end(), [] (auto& a, auto& b) { return a.name().compareNatural (b.name()) < 0; });
     std::lock_guard<std::mutex> g (engMx);
     list.resize ((size_t) nFactory);
     for (auto& u : users) list.push_back (u);
@@ -400,9 +413,10 @@ int Core::lastMacroMoved (float& value, double& when) const
 void Core::padFromUi (int pad, float vel)
 {
     if (pad < 0 || pad >= NUM_PADS) return;
-    if (learnPad.load() >= 0) { startLearn (pad); return; }
+    if (learnPad.load() >= 0) { if (vel > 0) startLearn (pad); return; }
     std::lock_guard<std::mutex> g (engMx);
     triggerPad (pad, vel);
+    if (vel <= 0) return;
     std::lock_guard<std::mutex> g2 (padMx);
     padStat = "PAD " + juce::String (pad + 1) + "  (MOUSE)";
 }
@@ -474,18 +488,35 @@ std::shared_ptr<const ClipData> Core::clip()
     return eng.clip();
 }
 
-void Core::reslice (bool scenes)
+void Core::setChop (int mode)
 {
-    auto d = clipDir();
-    if (d == juce::File()) return;
-    ClipLibrary::resliceCache (d, scenes);
-    setClip (d);
+    std::lock_guard<std::mutex> g (engMx);
+    eng.setChop (mode);
+    logEvent ("vs", [&] (juce::DynamicObject& o) { o.setProperty ("k", "chop"); o.setProperty ("v", mode); });
+}
+
+void Core::clipSetting (const char* key, const juce::String& value)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    vs_apply (&eng.state(), key, value.toRawUTF8());
+    auto k = juce::String (key);
+    logEvent ("vs", [&] (juce::DynamicObject& o) { o.setProperty ("k", k); o.setProperty ("v", value); });
+}
+
+vstate_t Core::stateCopy()
+{
+    std::lock_guard<std::mutex> g (engMx);
+    return eng.state();
 }
 
 void Core::clipJump (int slice)
 {
     std::lock_guard<std::mutex> g (engMx);
-    eng.clipJump (slice);
+    int m = eng.state().pad_mode;
+    eng.state().pad_mode = PM_CLIP;
+    eng.pad (slice, 1.0f);
+    eng.state().pad_mode = m;
+    eng.state().held = 0;
     logEvent ("slice", [&] (juce::DynamicObject& o) { o.setProperty ("slice", slice); });
 }
 
@@ -510,7 +541,11 @@ juce::var Core::startInfo()
 {
     auto* o = new juce::DynamicObject();
     o->setProperty ("format", "JFVIZTAKE1");
-    o->setProperty ("preset", juce::String::fromUTF8 (eng.preset().toJson().c_str()));
+    {
+        std::vector<char> b (32768);
+        vs_write (&eng.state(), b.data(), (int) b.size());
+        o->setProperty ("state", juce::String::fromUTF8 (b.data()));
+    }
     auto* m = new juce::DynamicObject();
     m->setProperty ("type", "macros");
     juce::Array<juce::var> a;
@@ -543,7 +578,9 @@ juce::var Core::getState()
     auto* o = new juce::DynamicObject();
     {
         std::lock_guard<std::mutex> g (engMx);
-        o->setProperty ("preset", juce::String::fromUTF8 (eng.preset().toJson().c_str()));
+        std::vector<char> b (32768);
+        vs_write (&eng.state(), b.data(), (int) b.size());
+        o->setProperty ("state", juce::String::fromUTF8 (b.data()));
         o->setProperty ("presetIndex", curIndex.load());
         o->setProperty ("edited", edited.load());
         o->setProperty ("clip", curClip.getFullPathName());
@@ -555,7 +592,6 @@ juce::var Core::getState()
         o->setProperty ("padMap", pm);
         o->setProperty ("category", bankCategory);
     }
-    o->setProperty ("padMode", padMode.load());
     o->setProperty ("quality", quality.load());
     o->setProperty ("fps", targetFps.load());
     o->setProperty ("autoImport", lib->autoImport.load());
@@ -565,15 +601,24 @@ juce::var Core::getState()
 void Core::setState (const juce::var& s)
 {
     if (! s.isObject()) return;
-    Preset p;
-    bool hasPreset = p.fromJson (s["preset"].toString().toStdString());
     {
         std::lock_guard<std::mutex> g (engMx);
-        if (hasPreset) eng.setPreset (p);
+        auto txt = s["state"].toString();
+        if (txt.isNotEmpty())
+        {
+            vstate_t v;
+            vs_init (&v);
+            initPreset (&v.p);
+            vs_parse (&v, txt.toRawUTF8());
+            auto& e = eng.state();
+            e.p = v.p; e.pad_mode = v.pad_mode; e.cl_mode = v.cl_mode; e.cl_over = v.cl_over; e.cl_rev = v.cl_rev;
+            e.cl_hold = v.cl_hold; e.cl_speed = v.cl_speed; e.cl_opacity = v.cl_opacity; e.chop = v.chop;
+            padMode = v.pad_mode;
+        }
         int idx = juce::jlimit (0, (int) list.size() - 1, (int) s.getProperty ("presetIndex", 0));
         curIndex = idx;
         edited = (bool) s.getProperty ("edited", false);
-        { std::lock_guard<std::mutex> g2 (padMx); curName = hasPreset ? p.name : list[(size_t) idx].p.name; }
+        { std::lock_guard<std::mutex> g2 (padMx); curName = txt.isNotEmpty() ? std::string (eng.preset().name) : std::string (list[(size_t) idx].p.name); }
         lastPresetParam = macroValue (M_PRESET);
         jv::logStep ("state: preset %d (param %.4f)", idx, lastPresetParam);
     }
@@ -587,7 +632,6 @@ void Core::setState (const juce::var& s)
             }
         if (s.hasProperty ("category")) bankCategory = s["category"].toString();
     }
-    padMode = juce::jlimit (0, NUM_PADMODES - 1, (int) s.getProperty ("padMode", (int) PM_FX));
     quality = juce::jlimit (0, NUM_QUALITY - 1, (int) s.getProperty ("quality", (int) Q_AUTO));
     targetFps = (int) s.getProperty ("fps", 60) >= 60 ? 60 : 30;
     lib->autoImport = (bool) s.getProperty ("autoImport", true);

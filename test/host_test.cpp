@@ -84,7 +84,7 @@ int main (int argc, char** argv)
         juce::MemoryBlock st;
         inst->getStateInformation (st);
         auto x = unwrap (st);
-        CHECK (x && x->hasTagName ("JFViz") && x->getStringAttribute ("core").contains ("JFVIZ1"), "state");
+        CHECK (x && x->hasTagName ("JFViz") && x->getStringAttribute ("core").contains ("JF VIZ preset"), "state");
         inst->setCurrentProgram (0);
         juce::Thread::sleep (150);
         inst->setStateInformation (st.getData(), (int) st.getSize());

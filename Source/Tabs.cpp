@@ -2,17 +2,141 @@
 #include "Tabs.h"
 #include "PluginProcessor.h"
 #include <cmath>
+#include <map>
 
 namespace jv
 {
 const char* const TAB_NAMES[NUM_TABS] = { "VIZ", "PRESETS", "EDIT", "FX", "CLIPS", "PADS", "REC", "INFO" };
 static constexpr int TW = 1280, TH = 642;   // the tab area
 
-static bool presetNeedsClip (const Preset& p)
+static bool presetNeedsClip (const preset_t& p)
 {
-    for (auto& l : p.layers) if (l.shape == SH_CLIP) return true;
+    for (auto& l : p.L) if (l.type == LT_CLIP) return true;
     return false;
 }
+
+/* readable names for the engine's field keys */
+static juce::String fieldLabel (const juce::String& k)
+{
+    static const std::map<juce::String, juce::String> M = {
+        { "decay", "TRAILS" }, { "zoom", "ZOOM" }, { "rot", "ROTATE" }, { "warp", "WARP" }, { "warp_scale", "WARP SCALE" },
+        { "warp_speed", "WARP SPEED" }, { "swirl", "SWIRL" }, { "dx", "DRIFT X" }, { "dy", "DRIFT Y" }, { "ripple", "RIPPLE" },
+        { "hue_drift", "COLOUR DRIFT" }, { "zoom_react", "ZOOM ON BEAT" }, { "rot_react", "TURN ON BEAT" }, { "warp_react", "WARP ON BEAT" },
+        { "edge", "EDGES" }, { "fb_src", "BEAT FROM" }, { "kaleido", "KALEIDO" }, { "mirror", "MIRROR" }, { "flash_src", "FLASH ON" },
+        { "kal_spin", "KALEIDO SPIN" }, { "rgb_split", "RGB SPLIT" }, { "strobe", "STROBE" }, { "invert", "INVERT" }, { "bright", "BRIGHTNESS" },
+        { "contrast", "CONTRAST" }, { "sat", "SATURATION" }, { "vignette", "VIGNETTE" }, { "shake", "SHAKE" }, { "punch", "PUNCH" },
+        { "echo", "ECHO" }, { "pixelate", "PIXEL" }, { "scan", "SCANLINES" }, { "posterize", "POSTERIZE" },
+        { "type", "SHAPE" }, { "src", "REACTS TO" }, { "target", "MOVES" }, { "color", "COLOURS" }, { "blend", "BLEND" },
+        { "trails", "IN THE TRAILS" }, { "size", "SIZE" }, { "count", "COUNT" }, { "react", "REACTION" }, { "hue", "COLOUR" },
+        { "hue2", "COLOUR 2" }, { "spin", "SPIN" }, { "x", "POSITION X" }, { "y", "POSITION Y" }, { "thick", "LINE WIDTH" },
+        { "speed", "SPEED" }, { "shape", "FORM" } };
+    auto it = M.find (k);
+    return it != M.end() ? it->second : k.toUpperCase().replaceCharacter ('_', ' ');
+}
+
+/* all fields of the preset (layer = false) or of one layer, built from the engine's field table */
+class FieldEditor : public juce::Component
+{
+public:
+    FieldEditor (Core& c, bool isLayer, int columns) : core (c), layerMode (isLayer), cols (columns)
+    {
+        int n = preset_field_count (isLayer ? 1 : 0);
+        for (int i = 0; i < n; i++)
+        {
+            F f;
+            const char* const* names = nullptr;
+            int nn = 0;
+            f.key = preset_field_info (isLayer ? 1 : 0, i, &f.type, &f.lo, &f.hi, &names, &nn);
+            if (f.type == 2 || (f.type == 1 && f.hi - f.lo <= 1))
+            {
+                f.combo = std::make_unique<juce::ComboBox>();
+                if (f.type == 2) for (int k = 0; k < nn; k++) f.combo->addItem (juce::String (names[k]).toUpperCase(), k + 1);
+                else { f.combo->addItem ("OFF", 1); f.combo->addItem ("ON", 2); }
+                auto* cb = f.combo.get();
+                auto key = f.key;
+                cb->onChange = [this, cb, key] { if (! loading) send (key, juce::String (cb->getSelectedId() - 1)); };
+                addAndMakeVisible (*cb);
+            }
+            else
+            {
+                double step = f.type == 1 ? 1.0 : (f.hi - f.lo) / 400.0;
+                auto key = f.key;
+                bool isInt = f.type == 1;
+                f.row = std::make_unique<Row> (fieldLabel (f.key), f.lo, f.hi, step,
+                    [this, key, isInt] (double v) { if (! loading) send (key, isInt ? juce::String ((int) std::lround (v)) : juce::String (v, 4)); },
+                    [isInt, key] (double v) {
+                        if (isInt) return juce::String ((int) std::lround (v));
+                        if (juce::String (key) == "zoom") return juce::String (v, 3);
+                        return juce::String (v, 2);
+                    });
+                addAndMakeVisible (*f.row);
+            }
+            fields.push_back (std::move (f));
+        }
+    }
+    void setLayer (int l) { layer = l; }
+    void load (const preset_t& p)
+    {
+        loading = true;
+        for (auto& f : fields)
+        {
+            float v = preset_get_num (&p, fullKey (f.key).toRawUTF8());
+            if (f.combo) f.combo->setSelectedId ((int) std::lround (v) + 1, juce::dontSendNotification);
+            else f.row->set (v);
+        }
+        loading = false;
+    }
+    void resized() override
+    {
+        /* combos first (label above), then the sliders in columns */
+        int nc = 0;
+        for (auto& f : fields) if (f.combo) nc++;
+        int cw = getWidth() / juce::jmax (1, juce::jmin (nc, cols * 2)), x = 0, y = 22, k = 0;
+        int perRow = juce::jmin (nc, cols * 2);
+        for (auto& f : fields)
+            if (f.combo)
+            {
+                f.combo->setBounds ((k % perRow) * cw, y + (k / perRow) * 66, cw - 10, 38);
+                k++;
+            }
+        int rowsTop = nc ? y + ((nc + perRow - 1) / perRow) * 66 : 0;
+        int nr = (int) fields.size() - nc, per = (nr + cols - 1) / cols, colW = getWidth() / cols;
+        k = 0;
+        for (auto& f : fields)
+            if (f.row) { f.row->setBounds ((k / per) * colW, rowsTop + (k % per) * 44, colW - 14, 40); k++; }
+        (void) x;
+    }
+    void paint (juce::Graphics& g) override
+    {
+        g.setFont (bebas (17));
+        g.setColour (col::dim);
+        for (auto& f : fields)
+            if (f.combo) g.drawText (fieldLabel (f.key), f.combo->getX() + 2, f.combo->getY() - 20, f.combo->getWidth(), 18, juce::Justification::left);
+    }
+    int preferredHeight() const
+    {
+        int nc = 0;
+        for (auto& f : fields) if (f.combo) nc++;
+        int perRow = juce::jmax (1, juce::jmin (nc, cols * 2));
+        int nr = (int) fields.size() - nc;
+        return 22 + ((nc + perRow - 1) / perRow) * 66 + ((nr + cols - 1) / cols) * 44;
+    }
+private:
+    struct F
+    {
+        const char* key = nullptr;
+        int type = 0;
+        float lo = 0, hi = 1;
+        std::unique_ptr<juce::ComboBox> combo;
+        std::unique_ptr<Row> row;
+    };
+    Core& core;
+    bool layerMode, loading = false;
+    int cols, layer = 0;
+    std::vector<F> fields;
+    juce::String fullKey (const char* k) const { return layerMode ? "L" + juce::String (layer + 1) + "." + k : juce::String (k); }
+    void send (const char* k, const juce::String& v) { core.editField (fullKey (k).toRawUTF8(), v); }
+};
 
 /* ================================================================== VIZ */
 class VizTab : public Tab
@@ -27,6 +151,7 @@ public:
             auto* k = knobs.add (new Knob (MACRO_NAMES[i]));
             k->attach (ctx.proc.params, MACRO_IDS[i]);
             if (i == M_PRESET) k->text = [this] (double) { return ctx.core.currentName(); };
+            else k->text = [i] (double v) { return juce::String::fromUTF8 (macroText (i, (float) v).c_str()); };
             addAndMakeVisible (k);
         }
         for (auto* b : { &prev, &next, &rnd, &hold, &black, &full, &recB }) addAndMakeVisible (b);
@@ -77,8 +202,7 @@ class PresetsTab : public Tab, private juce::ListBoxModel
 public:
     explicit PresetsTab (Ctx& c) : Tab (c), view (c.core)
     {
-        for (int i = 0; CATEGORIES[i]; i++) cats.add (CATEGORIES[i]);
-        cats.add ("USER");
+        for (int i = 0; i < numCategories(); i++) cats.add (categoryName (i));
         for (int i = 0; i < cats.size(); i++)
         {
             auto* b = catBtns.add (new Btn (cats[i], [this, i] { setCat (cats[i]); }));
@@ -107,14 +231,14 @@ public:
         rows.clear();
         auto& ps = ctx.core.presets();
         for (int i = 0; i < (int) ps.size(); i++)
-            if (cur == "USER" ? ps[(size_t) i].user : juce::String (ps[(size_t) i].p.category) == cur) rows.push_back (i);
+            if (ps[(size_t) i].category() == cur) rows.push_back (i);
         for (int i = 0; i < cats.size(); i++) catBtns[i]->setOn (cats[i] == cur);
         list.updateContent();
         list.repaint();
     }
     void resized() override
     {
-        for (int i = 0; i < catBtns.size(); i++) catBtns[i]->setBounds (12, 8 + i * 56, 200, 50);
+        for (int i = 0; i < catBtns.size(); i++) catBtns[i]->setBounds (12, 8 + i * 55, 200, 50);
         list.setBounds (226, 8, 420, 620);
         view.setBounds (662, 8, 606, 379);
         int y = 400;
@@ -140,8 +264,8 @@ public:
             lastIdx = ci;
             /* the browser follows the preset (not in PRESETS pad mode: there the category is the pad bank) */
             auto& e = ctx.core.presets()[(size_t) juce::jlimit (0, (int) ctx.core.presets().size() - 1, ci)];
-            juce::String c = e.user ? juce::String ("USER") : juce::String (e.p.category);
-            if (c != cur && ctx.core.getPadMode() != PM_PRESETS) setCat (c);
+            juce::String c = e.category();
+            if (c != cur && ctx.core.getPadMode() != PM_PRESET) setCat (c);
             list.repaint();
         }
         del.setEnabled (ci >= ctx.core.numFactory());
@@ -176,7 +300,7 @@ private:
         if (on) { g.setGradientFill (neon ({ 0, 0, (float) w, (float) h })); g.fillRoundedRectangle (2, 2, (float) w - 4, (float) h - 4, 6); }
         g.setColour (on ? juce::Colours::white : col::ink);
         g.setFont (bebas (22));
-        g.drawText (juce::String (e.p.name), 14, 0, w - 90, h, juce::Justification::centredLeft);
+        g.drawText (e.name(), 14, 0, w - 90, h, juce::Justification::centredLeft);
         g.setColour (on ? juce::Colours::white : col::dim);
         g.setFont (bebas (16));
         g.drawText (row < 16 ? "PAD " + juce::String (row + 1) : juce::String(), w - 80, 0, 70, h, juce::Justification::centredRight);
@@ -192,115 +316,69 @@ private:
 class EditTab : public Tab
 {
 public:
-    explicit EditTab (Ctx& c) : Tab (c), view (c.core)
+    explicit EditTab (Ctx& c) : Tab (c), view (c.core), fe (c.core, true, 2)
     {
         addAndMakeVisible (view);
-        for (int i = 0; i < NUM_LAYERS; i++)
+        addAndMakeVisible (fe);
+        for (int i = 0; i < NLAYERS; i++)
         {
-            auto* b = layerBtns.add (new Btn ("LAYER " + juce::String (i + 1), [this, i] { layer = i; load(); }));
+            auto* b = layerBtns.add (new Btn ("LAYER " + juce::String (i + 1), [this, i] { layer = i; fe.setLayer (i); load(); }));
             addAndMakeVisible (b);
         }
-        for (int i = 0; i < NUM_SHAPES; i++) shape.addItem (SHAPE_NAMES[i], i + 1);
-        for (int i = 0; i < NUM_SOURCES; i++) src.addItem (SOURCE_NAMES[i], i + 1);
-        for (int i = 0; i < NUM_PALETTES; i++) pal.addItem (PALETTE_NAMES[i], i + 1);
-        shape.onChange = [this] { if (! loading) set ([v = shape.getSelectedId() - 1] (Layer& l) { l.shape = juce::jmax (0, v); }); };
-        src.onChange = [this] { if (! loading) set ([v = src.getSelectedId() - 1] (Layer& l) { l.src = juce::jmax (0, v); }); };
-        pal.onChange = [this] { if (! loading) ctx.core.editPreset ([v = pal.getSelectedId() - 1] (Preset& p) { p.palette = juce::jmax (0, v); }); };
-        for (auto* cb : { &shape, &src, &pal }) addAndMakeVisible (cb);
-        for (int t = 0; t < NUM_TARGETS; t++)
-        {
-            auto* b = tgBtns.add (new Btn (TARGET_NAMES[t], [this, t] { set ([t] (Layer& l) { l.targets ^= (1 << t); }); }));
-            addAndMakeVisible (b);
-        }
-        auto pct = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; };
-        auto sgn = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 2); };
-        rows.add (new Row ("REACTION", 0, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.amt = (float) v; }); }, pct));
-        rows.add (new Row ("SIZE", 0, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.size = (float) v; }); }, pct));
-        rows.add (new Row ("POSITION X", -1, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.x = (float) v; }); }, sgn));
-        rows.add (new Row ("POSITION Y", -1, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.y = (float) v; }); }, sgn));
-        rows.add (new Row ("SPIN", -1, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.spin = (float) v; }); }, sgn));
-        rows.add (new Row ("COUNT", 1, 64, 1, [this] (double v) { set ([v] (Layer& l) { l.count = (int) v; }); }));
-        rows.add (new Row ("LINE WIDTH", 0, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.thick = (float) v; }); }, pct));
-        rows.add (new Row ("FORM", 0, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.form = (float) v; }); }, pct));
-        rows.add (new Row ("COLOUR", 0, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.hue = (float) v; }); }, pct));
-        rows.add (new Row ("COLOUR SPEED", -1, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.hueSpeed = (float) v; }); }, sgn));
-        rows.add (new Row ("BRIGHTNESS", 0, 1, 0.01, [this] (double v) { set ([v] (Layer& l) { l.bright = (float) v; }); }, pct));
-        rows.add (new Row ("COPIES", 1, 8, 1, [this] (double v) { set ([v] (Layer& l) { l.sym = (int) v; }); }));
-        for (auto* r : rows) addAndMakeVisible (r);
         for (auto* b : { &copyB, &pasteB, &clearB }) addAndMakeVisible (b);
         load();
     }
     void resized() override
     {
-        for (int i = 0; i < NUM_LAYERS; i++) layerBtns[i]->setBounds (12 + i * 114, 8, 108, 44);
-        shape.setBounds (12, 66, 330, 40);
-        src.setBounds (352, 66, 330, 40);
-        for (int t = 0; t < NUM_TARGETS; t++) tgBtns[t]->setBounds (12 + t * 112, 116, 106, 38);
-        for (int i = 0; i < rows.size(); i++) rows[i]->setBounds (16 + (i / 6) * 340, 170 + (i % 6) * 46, 326, 40);
-        copyB.setBounds (12, 456, 160, 44); pasteB.setBounds (178, 456, 160, 44); clearB.setBounds (344, 456, 160, 44);
+        for (int i = 0; i < NLAYERS; i++) layerBtns[i]->setBounds (12 + i * 114, 8, 108, 44);
+        fe.setBounds (16, 60, 680, 520);
+        copyB.setBounds (12, 588, 160, 44); pasteB.setBounds (178, 588, 160, 44); clearB.setBounds (344, 588, 160, 44);
         view.setBounds (712, 8, 556, 348);
-        pal.setBounds (712, 400, 556, 40);
     }
     void paint (juce::Graphics& g) override
     {
-        g.setFont (bebas (18));
-        g.setColour (col::dim);
-        g.drawText ("SHAPE", 16, 50, 200, 18, juce::Justification::left);
-        g.drawText ("REACTS TO", 356, 50, 200, 18, juce::Justification::left);
-        g.drawText ("PALETTE (WHOLE PRESET)", 716, 376, 400, 22, juce::Justification::left);
         g.setFont (sans (14));
-        g.drawFittedText ("THE BEAT MOVES WHAT IS LIT: SIZE, GLOW, SPIN, MOVE, COLOUR, COUNT.\n"
-                          "FORM CHANGES THE SHAPE ITSELF (SIDES, TWIST, DEPTH ...). COPIES TURNS THE LAYER AROUND THE CENTRE.\n"
-                          "VIDEO CLIP: FORM ABOVE 50 % COVERS, BELOW ADDS LIGHT.", 16, 516, 680, 64, juce::Justification::topLeft, 4);
+        g.setColour (col::dim);
+        g.drawFittedText ("EVERY PRESET HAS 6 LAYERS. A LAYER IS A SHAPE THAT REACTS TO THE MUSIC.\n"
+                          "\"MOVES\" IS WHAT THE BEAT CHANGES (SIZE, GLOW, SPIN, MOVE, COLOUR OR ALL).\n"
+                          "\"IN THE TRAILS\" ON: THE LAYER LEAVES TRAILS; OFF: IT SITS CLEAN ON TOP.\n"
+                          "FORM, COUNT AND SPEED MEAN SOMETHING DIFFERENT FOR EACH SHAPE - TRY THEM.\n"
+                          "PRESETS USE THE SAME FORMAT AS JF VIZ ON THE MPC: .JFV FILES CAN BE COPIED BOTH WAYS.",
+                          712, 372, 556, 110, juce::Justification::topLeft, 6);
     }
     void refresh() override
     {
         int ci = ctx.core.currentIndex();
         bool ed = ctx.core.presetEdited();
         if (ci != lastIdx || (lastEdited && ! ed)) { lastIdx = ci; load(); }
+        else if (++tick % 4 == 0) loadButtons (ctx.core.getPreset());
         lastEdited = ed;
     }
     void syncViews() override { view.sync(); }
 private:
     VizView view;
-    int layer = 0, lastIdx = -1;
-    bool loading = false, lastEdited = false;
-    juce::OwnedArray<Btn> layerBtns, tgBtns;
-    juce::ComboBox shape, src, pal;
-    juce::OwnedArray<Row> rows;
-    Layer clip;
+    FieldEditor fe;
+    int layer = 0, lastIdx = -1, tick = 0;
+    bool lastEdited = false;
+    juce::OwnedArray<Btn> layerBtns;
+    layer_t clip {};
     bool hasClip = false;
-    Btn copyB { "COPY LAYER", [this] { clip = ctx.core.getPreset().layers[layer]; hasClip = true; } },
-        pasteB { "PASTE LAYER", [this] { if (hasClip) { set ([this] (Layer& l) { l = clip; }); load(); } } },
-        clearB { "CLEAR LAYER", [this] { set ([] (Layer& l) { l = Layer(); }); load(); } };
-    void set (std::function<void (Layer&)> f)
+    Btn copyB { "COPY LAYER", [this] { clip = ctx.core.getPreset().L[layer]; hasClip = true; } },
+        pasteB { "PASTE LAYER", [this] { if (hasClip) { ctx.core.editLayer (layer, [this] (layer_t& l) { l = clip; }); load(); } } },
+        clearB { "CLEAR LAYER", [this] { ctx.core.editLayer (layer, [] (layer_t& l) { layer_default (&l, LT_OFF); }); load(); } };
+    void loadButtons (const preset_t& p)
     {
-        if (loading) return;
-        int L = layer;
-        ctx.core.editPreset ([&] (Preset& p) { f (p.layers[L]); });
-        loadButtons (ctx.core.getPreset());
-    }
-    void loadButtons (const Preset& p)
-    {
-        for (int i = 0; i < NUM_LAYERS; i++)
+        for (int i = 0; i < NLAYERS; i++)
         {
             layerBtns[i]->setOn (i == layer);
-            layerBtns[i]->setButtonText (juce::String (i + 1) + ": " + SHAPE_NAMES[p.layers[i].shape]);
+            layerBtns[i]->setButtonText (juce::String (i + 1) + ": " + juce::String (LT_NAMES[juce::jlimit (0, LT_COUNT - 1, p.L[i].type)]).toUpperCase());
         }
-        for (int t = 0; t < NUM_TARGETS; t++) tgBtns[t]->setOn ((p.layers[layer].targets >> t) & 1);
     }
     void load()
     {
-        loading = true;
         auto p = ctx.core.getPreset();
-        const Layer& l = p.layers[layer];
-        shape.setSelectedId (l.shape + 1, juce::dontSendNotification);
-        src.setSelectedId (l.src + 1, juce::dontSendNotification);
-        pal.setSelectedId (p.palette + 1, juce::dontSendNotification);
-        double v[] = { l.amt, l.size, l.x, l.y, l.spin, (double) l.count, l.thick, l.form, l.hue, l.hueSpeed, l.bright, (double) l.sym };
-        for (int i = 0; i < rows.size(); i++) rows[i]->set (v[i]);
+        fe.load (p);
         loadButtons (p);
-        loading = false;
     }
 };
 
@@ -308,59 +386,25 @@ private:
 class FxTab : public Tab
 {
 public:
-    explicit FxTab (Ctx& c) : Tab (c), view (c.core)
+    explicit FxTab (Ctx& c) : Tab (c), view (c.core), fe (c.core, false, 3)
     {
         addAndMakeVisible (view);
-        auto pct = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; };
-        auto sgn = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 2); };
-        auto add = [this] (Row* r, bool post) { (post ? postRows : fbRows).add (r); addAndMakeVisible (r); };
-        add (new Row ("TRAILS", 0.4, 0.995, 0.001, [this] (double v) { set ([v] (Fx& f) { f.decay = (float) v; }); }, pct), false);
-        add (new Row ("ZOOM", -1, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.zoom = (float) v; }); }, sgn), false);
-        add (new Row ("ROTATE", -1, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.rot = (float) v; }); }, sgn), false);
-        add (new Row ("WARP", 0, 1.5, 0.01, [this] (double v) { set ([v] (Fx& f) { f.warp = (float) v; }); }, pct), false);
-        add (new Row ("WARP SPEED", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.warpSpeed = (float) v; }); }, pct), false);
-        add (new Row ("SWIRL", -1, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.swirl = (float) v; }); }, sgn), false);
-        add (new Row ("DRIFT X", -1, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.dx = (float) v; }); }, sgn), false);
-        add (new Row ("DRIFT Y", -1, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.dy = (float) v; }); }, sgn), false);
-        add (new Row ("KICK ZOOM", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.beatZoom = (float) v; }); }, pct), false);
-        add (new Row ("KICK PUNCH", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.punch = (float) v; }); }, pct), false);
-        add (new Row ("KALEIDO", 0, 16, 1, [this] (double v) { set ([v] (Fx& f) { f.kaleido = v < 1.5 ? 0 : (int) v; }); },
-                      [] (double v) { return v < 1.5 ? juce::String ("OFF") : juce::String ((int) v); }), true);
-        add (new Row ("KALEIDO SPIN", -1, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.kaleidoSpin = (float) v; }); }, sgn), true);
-        add (new Row ("RGB SPLIT", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.rgbSplit = (float) v; }); }, pct), true);
-        add (new Row ("STROBE", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.strobe = (float) v; }); }, pct), true);
-        add (new Row ("SHAKE", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.shake = (float) v; }); }, pct), true);
-        add (new Row ("PIXEL", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.pixel = (float) v; }); }, pct), true);
-        add (new Row ("SCANLINES", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.scan = (float) v; }); }, pct), true);
-        add (new Row ("BEAT SENS", 0, 1, 0.01, [this] (double v) { set ([v] (Fx& f) { f.sens = (float) v; }); }, pct), true);
-        mirror.onChange = [this] (int i) { set ([i] (Fx& f) { f.mirror = i; }); };
-        addAndMakeVisible (mirror);
-        invert.onClick = [this] { set ([] (Fx& f) { f.invert = f.invert ? 0 : 1; }); };
-        addAndMakeVisible (invert);
+        addAndMakeVisible (fe);
         load();
     }
     void resized() override
     {
-        for (int i = 0; i < fbRows.size(); i++) fbRows[i]->setBounds (16, 36 + i * 46, 330, 40);
-        for (int i = 0; i < postRows.size(); i++) postRows[i]->setBounds (370, 36 + i * 46, 330, 40);
-        mirror.setBounds (370, 36 + 8 * 46 + 30, 330, 40);
-        invert.setBounds (370, 36 + 9 * 46 + 46, 330, 40);
-        view.setBounds (720, 8, 548, 342);
+        fe.setBounds (12, 0, 860, 640);
+        view.setBounds (884, 8, 384, 240);
     }
     void paint (juce::Graphics& g) override
     {
-        g.setFont (bebas (20));
-        g.setColour (col::mag);
-        g.drawText ("FEEDBACK (THE MILKDROP MOTION)", 16, 6, 330, 24, juce::Justification::left);
-        g.setColour (col::cyan);
-        g.drawText ("ON TOP", 370, 6, 330, 24, juce::Justification::left);
-        g.setColour (col::dim);
-        g.setFont (bebas (18));
-        g.drawText ("MIRROR", 372, 36 + 8 * 46 + 8, 200, 20, juce::Justification::left);
         g.setFont (sans (14));
-        g.drawFittedText ("TRAILS: HOW LONG THE PICTURE STAYS. ZOOM ABOVE 0 FLIES IN, BELOW 0 OUT.\n"
-                          "WARP BENDS THE TRAILS LIKE LIQUID, SWIRL TURNS THE MIDDLE.\n"
-                          "THE MACROS (VIZ TAB) WORK ON TOP OF THESE SETTINGS.", 720, 370, 548, 64, juce::Justification::topLeft, 4);
+        g.setColour (col::dim);
+        g.drawFittedText ("THE WHOLE PICTURE:\nTRAILS = HOW LONG IT STAYS. ZOOM ABOVE 1 FLIES IN, BELOW 1 OUT.\n"
+                          "WARP BENDS THE TRAILS LIKE LIQUID, SWIRL TURNS THE MIDDLE.\nEDGES: WHAT HAPPENS AT THE BORDER (WRAP, MIRROR ...).\n"
+                          "BEAT FROM / FLASH ON: WHICH PART OF THE MUSIC DRIVES THE MOTION AND THE FLASH.\n"
+                          "THE MACROS (VIZ TAB) WORK ON TOP OF THESE SETTINGS.", 884, 262, 384, 150, juce::Justification::topLeft, 8);
     }
     void refresh() override
     {
@@ -372,29 +416,10 @@ public:
     void syncViews() override { view.sync(); }
 private:
     VizView view;
-    juce::OwnedArray<Row> fbRows, postRows;
-    Seg mirror { { "OFF", "LEFT/RIGHT", "UP/DOWN", "BOTH" }, {} };
-    Btn invert { "INVERT ON THE SNARE" };
+    FieldEditor fe;
     int lastIdx = -1;
-    bool loading = false, lastEdited = false;
-    void set (std::function<void (Fx&)> f)
-    {
-        if (loading) return;
-        ctx.core.editPreset ([&] (Preset& p) { f (p.fx); });
-        invert.setOn (ctx.core.getPreset().fx.invert != 0);
-    }
-    void load()
-    {
-        loading = true;
-        auto f = ctx.core.getPreset().fx;
-        double a[] = { f.decay, f.zoom, f.rot, f.warp, f.warpSpeed, f.swirl, f.dx, f.dy, f.beatZoom, f.punch };
-        double b[] = { (double) f.kaleido, f.kaleidoSpin, f.rgbSplit, f.strobe, f.shake, f.pixel, f.scan, f.sens };
-        for (int i = 0; i < fbRows.size(); i++) fbRows[i]->set (a[i]);
-        for (int i = 0; i < postRows.size(); i++) postRows[i]->set (b[i]);
-        mirror.set (f.mirror);
-        invert.setOn (f.invert != 0);
-        loading = false;
-    }
+    bool lastEdited = false;
+    void load() { fe.load (ctx.core.getPreset()); }
 };
 
 /* ================================================================== CLIPS */
@@ -408,8 +433,12 @@ public:
         addAndMakeVisible (list);
         addAndMakeVisible (view);
         for (auto* b : { &addB, &folderB, &importB, &useB, &noneB, &autoB, &ffB, &showB }) addAndMakeVisible (b);
-        slices.onChange = [this] (int i) { ctx.core.reslice (i == 0); thumbsFor = {}; };
+        slices.onChange = [this] (int i) { ctx.core.setChop (i); thumbsFor = {}; thumbSig = -1; };
         addAndMakeVisible (slices);
+        mode.onChange = [this] (int i) { ctx.core.clipSetting ("cl_mode", juce::String (i)); };
+        over.onChange = [this] (int i) { ctx.core.clipSetting ("cl_over", juce::String (i)); };
+        for (auto* c : { (juce::Component*) &mode, (juce::Component*) &over, (juce::Component*) &speed, (juce::Component*) &opac, (juce::Component*) &revB })
+            addAndMakeVisible (c);
         items = ctx.core.clips().list();
     }
     void resized() override
@@ -421,12 +450,19 @@ public:
         view.setBounds (500, 8, 512, 320);
         showB.setBounds (1024, 8, 244, 44);
         slices.setBounds (1024, 96, 244, 40);
+        mode.setBounds (1024, 254, 244, 40);
+        over.setBounds (1024, 320, 244, 40);
+        speed.setBounds (1024, 376, 244, 40);
+        opac.setBounds (1024, 422, 244, 40);
+        revB.setBounds (1024, 470, 244, 40);
     }
     void paint (juce::Graphics& g) override
     {
         g.setFont (bebas (18));
         g.setColour (col::dim);
         g.drawText ("SLICES", 1026, 72, 200, 20, juce::Justification::left);
+        g.drawText ("PAD PLAYS A SLICE", 1026, 232, 240, 20, juce::Justification::left);
+        g.drawText ("OVER THE PRESET", 1026, 298, 240, 20, juce::Justification::left);
         auto c = ctx.core.clip();
         if (c)
         {
@@ -435,7 +471,7 @@ public:
             g.drawFittedText (c->name.toUpperCase(), 1026, 150, 240, 50, juce::Justification::topLeft, 2);
             g.setFont (bebas (18));
             g.setColour (col::dim);
-            g.drawText (juce::String (c->seconds(), 1) + " S   " + juce::String (c->frames()) + " FRAMES   " + juce::String ((int) c->slices().size()) + " SLICES",
+            g.drawText (juce::String (c->seconds(), 1) + " S   " + juce::String (c->frames()) + " FRAMES   " + juce::String (nsl) + " SLICES",
                         1026, 204, 240, 20, juce::Justification::left);
         }
         /* slices: 16 thumbnails, the playing one lit */
@@ -482,31 +518,41 @@ public:
         autoB.setOn (ctx.core.clips().autoImport.load());
         ffB.setEnabled (! ctx.core.clips().ffmpegBusy());
         auto c = ctx.core.clip();
-        if (c.get() != thumbsFor.get())
+        auto vs = ctx.core.stateCopy();
+        nsl = c ? vs.nslices : 0;
+        slices.set (vs.chop);
+        mode.set (vs.cl_mode);
+        over.set (vs.cl_over);
+        speed.set (vs.cl_speed);
+        opac.set (vs.cl_opacity);
+        revB.setOn (vs.cl_rev != 0);
+        int sig = nsl * 100000 + (nsl > 0 ? vs.st[nsl - 1] : 0);
+        if (c.get() != thumbsFor.get() || sig != thumbSig)
         {
             thumbsFor = c;
+            thumbSig = sig;
             thumbs.clear();
             if (c)
             {
-                slices.set (c->scenes ? 0 : 1);
                 std::vector<uint32_t> px;
                 int w, h;
-                for (int s : c->slices())
+                for (int k = 0; k < nsl; k++)
                 {
+                    int s = vs.st[k];
                     juce::Image img;
                     if (c->decode (s, px, w, h))
                     {
                         juce::Image full (juce::Image::ARGB, w, h, false);
                         juce::Image::BitmapData bd (full, juce::Image::BitmapData::writeOnly);
                         for (int y = 0; y < h; y++) memcpy (bd.getLinePointer (y), px.data() + (size_t) y * w, (size_t) w * 4);
-                        img = full.rescaled (112, 70, juce::Graphics::mediumResamplingQuality);
+                        img = full.rescaled (96, 60, juce::Graphics::mediumResamplingQuality);
                     }
                     thumbs.add (img);
                 }
             }
         }
         playing = c ? ctx.core.clipSlice() : -1;
-        repaint (500, 340, 768, 300);
+        repaint (500, 340, 520, 300);
         repaint (1024, 140, 244, 100);
     }
     void syncViews() override { view.sync(); }
@@ -516,9 +562,13 @@ private:
     std::vector<ClipLibrary::Item> items;
     std::shared_ptr<const ClipData> thumbsFor;
     juce::Array<juce::Image> thumbs;
-    int tick = 0, playing = -1;
+    int tick = 0, playing = -1, nsl = 0, thumbSig = -1;
+    Seg mode { { "ONE SHOT", "LOOP", "GATE" }, {} }, over { { "OFF", "MIX", "ADD", "SCREEN", "KEY" }, {} };
+    Row speed { "SPEED", 0.25, 4, 0.01, [this] (double v) { ctx.core.clipSetting ("cl_speed", juce::String (v, 3)); }, [] (double v) { return juce::String (v, 2) + "X"; } },
+        opac { "OPACITY", 0, 1, 0.01, [this] (double v) { ctx.core.clipSetting ("cl_opacity", juce::String (v, 3)); }, [] (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; } };
+    Btn revB { "REVERSE", [this] { ctx.core.clipSetting ("cl_rev", ctx.core.stateCopy().cl_rev ? "0" : "1"); } };
     std::unique_ptr<juce::FileChooser> chooser;
-    Seg slices { { "SCENES", "EQUAL" }, {} };
+    Seg slices { { "SCENES", "16", "8", "4" }, {} };
     Btn addB { "ADD VIDEO", [this] {
             chooser = std::make_unique<juce::FileChooser> ("A video for JF VIZ", juce::File::getSpecialLocation (juce::File::userMoviesDirectory),
                                                             "*.mp4;*.mov;*.avi;*.mkv;*.webm;*.m4v;*.gif;*.mpg;*.wmv");
@@ -534,16 +584,14 @@ private:
         autoB { "AUTO IMPORT", [this] { ctx.core.clips().autoImport = ! ctx.core.clips().autoImport.load(); } },
         ffB { "INSTALL FFMPEG", [this] { ctx.core.clips().installFfmpeg(); } },
         showB { "SHOW CLIP PRESETS", [this] { ctx.core.setCategory ("CLIP"); ctx.showTab (1); } };
-    juce::Rectangle<int> thumbRect (int i) const { return { 500 + (i % 8) * 96, 340 + (i / 8) * 64, 92, 60 }; }
+    juce::Rectangle<int> thumbRect (int i) const { return { 500 + (i % 8) * 64, 340 + (i / 8) * 46, 60, 42 }; }
     void use (int r)
     {
         if (r < 0 || r >= (int) items.size()) return;
         auto& it = items[(size_t) r];
         if (! it.imported) { ctx.core.clips().import (it.file); return; }
         ctx.core.setClip (ClipLibrary::cacheFor (it.file).exists() ? ClipLibrary::cacheFor (it.file) : juce::File());
-        if (! presetNeedsClip (ctx.core.getPreset()))
-            for (int i = 0; i < (int) ctx.core.presets().size(); i++)
-                if (ctx.core.presets()[(size_t) i].p.name == "CLIP TRAILS") { ctx.core.selectPreset (i); break; }
+        ctx.core.clipJump (0);   /* show it right away: slice 1 */
     }
     int getNumRows() override { return (int) items.size(); }
     void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool sel) override
@@ -592,6 +640,7 @@ public:
         int lp = ctx.core.learning();
         int m = ctx.core.getPadMode();
         auto c = ctx.core.clip();
+        int nslices = c ? ctx.core.numSlices() : 0;
         for (int i = 0; i < NUM_PADS; i++)
         {
             auto r = tile (i).toFloat();
@@ -605,15 +654,15 @@ public:
             g.setFont (bebas (34));
             g.drawText (juce::String (i + 1), r.reduced (12, 6).toNearestInt(), juce::Justification::topLeft);
             juce::String what;
-            if (m == PM_FX) what = PADFX_NAMES[i];
-            else if (m == PM_SLICES) what = c && i < (int) c->slices().size() ? "SLICE " + juce::String (i + 1) : juce::String ("-");
-            else if (m == PM_SCENESEQ) what = "NEXT SCENE";
+            if (m == PM_FX) what = FX_NAMES[i];
+            else if (m == PM_CLIP) what = i < nslices ? "SLICE " + juce::String (i + 1) : juce::String (c ? "-" : "NO CLIP");
+            else if (m == PM_SEQ) what = c ? "NEXT SLICE" : "NO CLIP";
             else
             {
                 int k = 0;
                 auto cat = ctx.core.getCategory();
                 for (auto& e : ctx.core.presets())
-                    if (juce::String (e.p.category) == cat || (cat == "USER" && e.user)) { if (k++ == i) { what = e.p.name; break; } }
+                    if (e.category() == cat) { if (k++ == i) { what = e.name(); break; } }
             }
             g.setColour (col::ink);
             g.setFont (bebas (19));
@@ -627,7 +676,7 @@ public:
         g.drawFittedText (ctx.core.padStatus(), 660, 124, 608, 60, juce::Justification::topLeft, 2);
         g.setColour (col::dim);
         g.setFont (sans (14));
-        g.drawFittedText ("MIDI TO JF VIZ: NOTES 36-51 (C1-D#2) = PADS 1-16 ON ANY CHANNEL, OR LEARN YOUR CONTROLLER.\n"
+        g.drawFittedText ("MIDI TO JF VIZ: NOTES 36-51 (C1-D#2) = PADS 1-16 ON ANY CHANNEL, OR LEARN YOUR CONTROLLER. FX 15 = FREEZE, 16 = BLACKOUT (ON/OFF).\n"
                           "MPC 2 / DAW: SEND A MIDI TRACK TO THE TRACK WITH JF VIZ. CLICKING A PAD WORKS TOO.\n"
                           "LEARN: HIT PAD 1, 2, 3 ... ONE AFTER THE OTHER. IN LEARN, CLICK A PAD TO LEARN ONLY THAT ONE.",
                           660, 186, 608, 84, juce::Justification::topLeft, 5);
@@ -635,8 +684,10 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         for (int i = 0; i < NUM_PADS; i++)
-            if (tile (i).contains (e.getPosition())) { ctx.core.padFromUi (i, 1.0f); repaint(); return; }
+            if (tile (i).contains (e.getPosition())) { down = i; ctx.core.padFromUi (i, 1.0f); repaint(); return; }
     }
+    void mouseUp (const juce::MouseEvent&) override { if (down >= 0) ctx.core.padFromUi (down, 0.0f); down = -1; }
+    int down = -1;
     void refresh() override
     {
         mode.set (ctx.core.getPadMode());

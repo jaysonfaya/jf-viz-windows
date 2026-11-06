@@ -1,48 +1,40 @@
-/* JF VIZ Desktop (JJ DA PLUG): listens to the audio. Three bands (bass, mid, high), auto-levelled, and hits: kick (bass),
- * snare (mid), hats (high). process() runs on the audio thread and never blocks or allocates; snapshot() can be called
- * from any one other thread (a triple buffer in between). Also used offline for the export. MIT. */
+/* JF VIZ Desktop (JJ DA PLUG): feeds the MPC engine's audio analysis (analysis.c: 44.1 kHz int16 stereo).
+ * The audio thread converts the host's audio (any rate) to 44.1 kHz int16 and pushes it into a lock-free FIFO; the render
+ * thread pulls it into the analysis and reads one snapshot per frame. The export does both on one thread (deterministic). */
 #pragma once
 #include "VizTypes.h"
+#include <juce_core/juce_core.h>
 #include <atomic>
+#include <vector>
 
 namespace jv
 {
 class Analyzer
 {
 public:
-    void prepare (double sampleRate);
-    void process (const float* left, const float* right, int n);   // right may be nullptr
-    void setSensitivity (float s) { sens.store (s, std::memory_order_relaxed); }
-    const Features& snapshot();   // the newest one; valid until the next call
+    Analyzer();
+    void prepare (double hostRate);
+    /* audio thread: never blocks; drops audio if nobody pulls */
+    void push (const float* left, const float* right, int n);
+    void setTransport (double ppq, double bpm, bool playing);   // audio thread (host play head)
+    /* render thread */
+    void pull();                                   // everything pushed so far into the analysis
+    void read (viz_in_t& in, float dt);            // the frame's snapshot
+    void setSensitivity (float s) { an.sens = s; }
     void reset();
-
+    float level() const { return lastLevel; }
 private:
-    struct Biquad
-    {
-        float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
-        void lp (double sr, double f, double q);
-        void hp (double sr, double f, double q);
-        inline float run (float x) { float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
-    };
-    struct Band
-    {
-        float acc = 0, env = 0, prev = 0, slow = 0, agc = 1e-4f;
-        int since = 100000;
-    };
-    double sr = 48000;
-    Biquad lowA, lowB, midH, midL, hiA;
-    Band bass, mid, high, all;
-    int hopN = 0, hop = 64, pubN = 0;
-    float ring[512] = {};
-    int ringPos = 0;
-    float peakAgc = 0.05f;
-    Features w;
-    Features slots[3];
-    std::atomic<int> midIdx { 1 };
-    int wIdx = 0, rIdx = 2;
-    std::atomic<float> sens { 0.5f };
-    void endHop();
-    bool onset (Band& b, float thr, int refrHops, float floor);
-    void publish();
+    analysis_t an;
+    an_reader_t rd {};
+    juce::AbstractFifo fifo { 1 << 17 };
+    std::vector<int16_t> buf;   // stereo frames
+    double step = 1, phase = 0;
+    float prevL = 0, prevR = 0;
+    std::atomic<double> tPpq { 0 }, tBpm { 0 };
+    std::atomic<int> tPlaying { -1 };
+    int lastPlaying = -2;
+    double lastAudio = 0;
+    float lastLevel = 0;
+    std::vector<int16_t> tmp;
 };
 } // namespace jv

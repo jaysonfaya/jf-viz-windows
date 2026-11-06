@@ -11,7 +11,7 @@
 
 namespace jv
 {
-constexpr int CLIP_W = 640, CLIP_H = 400, CLIP_FPS = 30, MAX_SLICES = 16;
+constexpr int IMPORT_W = 640, IMPORT_H = 400, IMPORT_FPS = 30, MAX_SLICES = 16;
 
 class ClipData
 {
@@ -31,7 +31,7 @@ private:
     std::unique_ptr<juce::MemoryMappedFile> map;
     std::vector<std::pair<int64_t, int>> offs;
     std::vector<int> slc;
-    double rate = CLIP_FPS;
+    double rate = IMPORT_FPS;
     friend class ClipLibrary;
 };
 

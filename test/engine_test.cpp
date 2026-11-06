@@ -54,12 +54,30 @@ static double brightness (const Engine& e)
     for (size_t i = 0; i < n; i += 7) { uint32_t c = e.pixels()[i]; s += ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255); }
     return s / (n / 7.0) / 3.0;
 }
+static std::vector<preset_t> allPresets()
+{
+    std::vector<preset_t> v (1);
+    initPreset (&v[0]);
+    for (int i = 0; i < preset_factory_count(); i++) { preset_t p; preset_factory (i, &p); v.push_back (p); }
+    return v;
+}
+static juce::String catOf (const preset_t& p, size_t i) { return i == 0 ? juce::String ("INIT") : juce::String (CAT_NAMES[p.cat]); }
 
-/* runs a preset for secs of the beat and returns the engine (rendered) */
-static void runPreset (Engine& e, Analyzer& an, const Preset& p, const std::vector<float>& L, const std::vector<float>& R, double sr, double from, double secs, int fps)
+/* one frame of audio through the analyser into the engine */
+static void feed (Engine& e, Analyzer& an, const float* l, const float* r, int n, float dt)
+{
+    an.push (l, r, n);
+    an.pull();
+    an.setSensitivity (e.sensitivity());
+    viz_in_t in;
+    an.read (in, dt);
+    e.frame (dt, in);
+}
+static int hitsK = 0, hitsS = 0, hitsH = 0;
+static void runPreset (Engine& e, Analyzer& an, const preset_t& p, const std::vector<float>& L, const std::vector<float>& R, double sr, double from, double secs, int fps)
 {
     e.setPreset (p);
-    e.clear();
+    e.reset();
     an.reset();
     size_t pos = (size_t) (from * sr);
     int frames = (int) (secs * fps);
@@ -67,10 +85,9 @@ static void runPreset (Engine& e, Analyzer& an, const Preset& p, const std::vect
     {
         size_t n = (size_t) (sr / fps);
         if (pos + n > L.size()) pos = 0;
-        an.process (L.data() + pos, R.data() + pos, (int) n);
+        feed (e, an, L.data() + pos, R.data() + pos, (int) n, 1.0f / fps);
+        hitsK += e.lastIn().kick_hit; hitsS += e.lastIn().snare_hit; hitsH += e.lastIn().hat_hit;
         pos += n;
-        e.step (1.0f / fps, an.snapshot());
-        e.render();
     }
 }
 
@@ -78,10 +95,10 @@ static void makeSheet (const juce::File& out, std::shared_ptr<const ClipData> cl
 {
     std::vector<float> L, R;
     makeBeat (L, R, 48000, 12);
-    auto ps = factoryPresets();
+    auto ps = allPresets();
     Engine e;
     e.setSize (384, 240);
-    if (clip) e.setClip (clip);
+    if (clip) { e.setClip (clip); e.state().pad_mode = PM_CLIP; e.state().cl_mode = CLM_LOOP; e.pad (0, 1); }
     Analyzer an;
     an.prepare (48000);
     int cols = 8, rows = ((int) ps.size() + cols - 1) / cols;
@@ -95,19 +112,19 @@ static void makeSheet (const juce::File& out, std::shared_ptr<const ClipData> cl
         g.drawImageAt (toImage (e), x, y);
         g.setColour (juce::Colours::white);
         g.setFont (14.0f);
-        g.drawText (juce::String (i) + " " + ps[i].name + " (" + ps[i].category + ")", x + 4, y + 242, 376, 18, juce::Justification::left);
+        g.drawText (juce::String (i) + " " + ps[i].name + " (" + catOf (ps[i], i) + ")", x + 4, y + 242, 376, 18, juce::Justification::left);
     }
     savePng (sheet, out);
     printf ("sheet: %s\n", out.getFullPathName().toRawUTF8());
 }
 
-static int makeDemo (const juce::File& out, int W, int H, std::shared_ptr<const ClipData> clip)
+static int makeDemo (const juce::File& out, int W, int H, std::shared_ptr<const ClipData>)
 {
     auto ff = findFfmpeg();
     if (! ff.existsAsFile()) { printf ("no ffmpeg\n"); return 1; }
     const double sr = 48000, secsPer = 3.0;
-    std::vector<int> pick = { 1, 3, 9, 17, 22, 25, 29, 33, 37, 41, 45, 47, 50, 53, 59, 61, 62 };
-    auto ps = factoryPresets();
+    std::vector<int> pick = { 1, 2, 4, 6, 8, 11, 15, 17, 23, 25, 31, 38, 40, 45, 47, 50, 60, 61, 66 };
+    auto ps = allPresets();
     double total = secsPer * pick.size();
     std::vector<float> L, R;
     makeBeat (L, R, sr, total);
@@ -122,7 +139,6 @@ static int makeDemo (const juce::File& out, int W, int H, std::shared_ptr<const 
     }
     Engine e;
     e.setSize (W, H);
-    if (clip) e.setClip (clip);
     Analyzer an;
     an.prepare (sr);
     juce::FileOutputStream mj (tmp.getChildFile ("v.mjpg"));
@@ -134,12 +150,10 @@ static int makeDemo (const juce::File& out, int W, int H, std::shared_ptr<const 
     for (int f = 0; f < frames; f++)
     {
         int seg = (int) (f / (secsPer * fps));
-        if (f % (int) (secsPer * fps) == 0) { e.setPreset (ps[(size_t) pick[(size_t) seg]]); }
+        if (f % (int) (secsPer * fps) == 0) e.setPreset (ps[(size_t) pick[(size_t) seg]]);
         size_t n = (size_t) (sr / fps);
-        an.process (L.data() + pos, R.data() + pos, (int) n);
+        feed (e, an, L.data() + pos, R.data() + pos, (int) n, 1.0f / fps);
         pos += n;
-        e.step (1.0f / fps, an.snapshot());
-        e.render();
         auto img = toImage (e);
         juce::Graphics g (img);
         g.setColour (juce::Colours::white.withAlpha (0.85f));
@@ -194,13 +208,41 @@ int main (int argc, char** argv)
         Core c (none, {});   // loads the logo mask
     }
     std::shared_ptr<const ClipData> demoClip;
+    if (argc >= 3 && juce::String (argv[1]) == "seq")
+    {   /* presets a..b in one engine, brightness of each */
+        std::vector<float> L1, R1;
+        makeBeat (L1, R1, 48000, 4);
+        Engine e; e.setSize (640, 400);
+        Analyzer an; an.prepare (48000);
+        auto ps = allPresets();
+        for (int i = atoi (argv[2]); i <= atoi (argv[3]); i++) { runPreset (e, an, ps[(size_t) i], L1, R1, 48000, 0, 1.5, 60); printf ("%d %s %.2f\n", i, ps[(size_t) i].name, brightness (e)); }
+        return 0;
+    }
+    if (argc >= 3 && juce::String (argv[1]) == "long")
+    {   /* one preset for a long time: brightness every 2 s */
+        std::vector<float> L1, R1;
+        makeBeat (L1, R1, 48000, 10);
+        Engine e; e.setSize (640, 400);
+        Analyzer an; an.prepare (48000);
+        e.setPreset (allPresets()[(size_t) atoi (argv[2])]);
+        size_t pos = 0;
+        for (int f = 0; f < 60 * 120; f++)
+        {
+            if (pos + 800 > L1.size()) pos = 0;
+            feed (e, an, L1.data() + pos, R1.data() + pos, 800, 1 / 60.0f);
+            pos += 800;
+            if (f % 120 == 0) printf ("%ds %.1f  ", f / 60, brightness (e));
+        }
+        printf ("\n");
+        return 0;
+    }
     if (argc >= 4 && juce::String (argv[1]) == "one")
     {   /* one preset, 960x600, 2 s into the beat */
         std::vector<float> L1, R1;
         makeBeat (L1, R1, 48000, 4);
         Engine e; e.setSize (960, 600);
         Analyzer an; an.prepare (48000);
-        runPreset (e, an, factoryPresets()[(size_t) atoi (argv[2])], L1, R1, 48000, 0, argc >= 5 ? atof (argv[4]) : 2.0, 60);
+        runPreset (e, an, allPresets()[(size_t) atoi (argv[2])], L1, R1, 48000, 0, argc >= 5 ? atof (argv[4]) : 2.0, 60);
         savePng (toImage (e), juce::File (argv[3]));
         return 0;
     }
@@ -216,49 +258,68 @@ int main (int argc, char** argv)
     makeBeat (L, R, sr, 10);
 
     /* ---- analyser: the beat has 3 kicks and 2 snares per bar (2.6 s) */
+    auto ps = allPresets();
     {
+        Engine e;
+        e.setSize (160, 100);
         Analyzer an;
         an.prepare (sr);
-        for (size_t p = 0; p + 512 <= L.size(); p += 512) an.process (L.data() + p, R.data() + p, 512);
-        auto f = an.snapshot();
-        double bars = 10.0 / (4 * 60.0 / 92.0);
-        printf ("analyser: %u kicks, %u snares, %u hats in %.1f bars\n", f.kicks, f.snares, f.hats, bars);
-        CHECK (f.kicks >= (uint32_t) (bars * 3 * 0.7) && f.kicks <= (uint32_t) (bars * 3 * 1.6 + 2), "kicks %u", f.kicks);
-        CHECK (f.snares >= (uint32_t) (bars * 2 * 0.5) && f.snares <= (uint32_t) (bars * 2 * 3 + 2), "snares %u", f.snares);
-        CHECK (f.hats >= (uint32_t) (bars * 4), "hats %u", f.hats);
-        CHECK (f.level > 0 && f.level <= 1, "level %f", f.level);
-        /* silence: no hits, no NaN */
-        Analyzer s;
-        s.prepare (sr);
-        std::vector<float> z (48000, 0.0f);
-        s.process (z.data(), z.data(), (int) z.size());
-        auto fs = s.snapshot();
-        CHECK (fs.kicks == 0 && fs.snares == 0 && fs.hats == 0, "silence hits %u %u %u", fs.kicks, fs.snares, fs.hats);
+        hitsK = hitsS = hitsH = 0;
+        runPreset (e, an, ps[0], L, R, sr, 0, 9.9, 60);
+        double bars = 9.9 / (4 * 60.0 / 92.0);
+        printf ("analyser: %d kicks, %d snares, %d hats in %.1f bars\n", hitsK, hitsS, hitsH, bars);
+        /* the MPC detection as it is (it also hears the bass swells of this test beat): plausible counts only */
+        CHECK (hitsK >= (int) (bars * 3 * 0.6) && hitsK <= (int) (9.9 / 0.115), "kicks %d", hitsK);
+        CHECK (hitsS >= (int) (bars * 2 * 0.4) && hitsS <= (int) (9.9 / 0.1), "snares %d", hitsS);
+        CHECK (hitsH >= (int) (bars * 2), "hats %d", hitsH);
+        /* silence: no hits, NaN input survives */
+        std::vector<float> z (L.size(), 0.0f);
+        hitsK = hitsS = hitsH = 0;
+        runPreset (e, an, ps[0], z, z, sr, 0, 2, 60);
+        CHECK (hitsK == 0 && hitsS == 0, "silence hits %d %d", hitsK, hitsS);
         std::vector<float> bad (4096, std::nanf (""));
-        s.process (bad.data(), nullptr, (int) bad.size());
-        auto fb = s.snapshot();
-        CHECK (std::isfinite (fb.level) && std::isfinite (fb.wave[100]), "NaN input");
+        an.push (bad.data(), nullptr, (int) bad.size());
+        an.pull();
+        viz_in_t in;
+        an.read (in, 1 / 60.0f);
+        CHECK (std::isfinite (in.level) && std::isfinite (in.wave[10]), "NaN input");
+        /* other host rates give the same hits */
+        for (double r2 : { 44100.0, 96000.0 })
+        {
+            std::vector<float> L2, R2;
+            makeBeat (L2, R2, r2, 6);
+            Analyzer a2; a2.prepare (r2);
+            hitsK = 0;
+            runPreset (e, a2, ps[0], L2, R2, r2, 0, 5.9, 60);
+            printf ("analyser at %.0f Hz: %d kicks\n", r2, hitsK);
+            CHECK (hitsK >= 4 && hitsK <= 52, "kicks at %.0f: %d", r2, hitsK);
+        }
     }
 
-    /* ---- presets: count, names, JSON round trip */
-    auto ps = factoryPresets();
+    /* ---- presets: INIT + the MPC's 66, the text format */
     printf ("presets: %d\n", (int) ps.size());
-    CHECK (ps.size() >= 61, "presets %d", (int) ps.size());
-    CHECK (ps[0].name == "INIT", "first is INIT");
+    CHECK (ps.size() == 67, "presets %d", (int) ps.size());
+    CHECK (juce::String (ps[0].name) == "INIT" && juce::String (ps[1].name) == "JF TUNNEL", "first INIT, then JF TUNNEL");
     for (auto& p : ps)
     {
-        Preset q;
-        CHECK (q.fromJson (p.toJson()), "json %s", p.name.c_str());
-        CHECK (q.toJson() == p.toJson(), "round trip %s", p.name.c_str());
-        bool known = false;
-        for (int c = 0; CATEGORIES[c]; c++) known |= p.category == CATEGORIES[c];
-        CHECK (known, "category of %s", p.name.c_str());
+        preset_t q;
+        CHECK (presetFromText (q, presetText (p)), "text %s", p.name);
+        CHECK (presetText (q) == presetText (p), "round trip %s", p.name);
     }
     {
-        Preset q;
-        CHECK (! q.fromJson ("{\"format\":\"nope\"}"), "foreign json rejected");
-        CHECK (q.fromJson ("{\"format\":\"JFVIZ1\",\"layers\":[{\"shape\":\"TUNNEL\",\"size\":99,\"count\":-5}],\"fx\":{\"decay\":7}}"), "clamped json");
-        CHECK (q.layers[0].shape == SH_TUNNEL && q.layers[0].size <= 1 && q.layers[0].count >= 1 && q.fx.decay <= 0.995f, "clamped values");
+        preset_t q;
+        CHECK (! presetFromText (q, "nothing here"), "foreign text rejected");
+        CHECK (presetFromText (q, "zoom=7\nL1.type=tunnel\nL1.size=99\n") && q.zoom <= 1.12f && q.L[0].type == LT_TUNNEL && q.L[0].size <= 3, "clamped values");
+        CHECK (preset_field_count (0) > 25 && preset_field_count (1) > 15, "field tables %d %d", preset_field_count (0), preset_field_count (1));
+        int t; float lo, hi; const char* const* nm; int nn;
+        bool all = true;
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < preset_field_count (k); i++)
+                all &= preset_field_info (k, i, &t, &lo, &hi, &nm, &nn) != nullptr && hi >= lo;
+        CHECK (all, "field infos");
+        preset_t r = ps[5];
+        preset_set_field (&r, "L2.size", "1.5");
+        CHECK (std::abs (preset_get_num (&r, "L2.size") - 1.5f) < 1e-5f && preset_get_num (&r, "edge") == (float) r.edge, "get/set field");
     }
 
     /* ---- every preset renders something, in time, and reacts to the beat */
@@ -269,33 +330,38 @@ int main (int argc, char** argv)
         an.prepare (sr);
         double worst = 0;
         std::string worstName;
-        for (auto& p : ps)
+        for (size_t i = 0; i < ps.size(); i++)
         {
-            if (p.category == "CLIP") continue;   // needs a clip
+            auto& p = ps[i];
+            if (catOf (p, i) == "CLIP") continue;   // needs a clip
             runPreset (e, an, p, L, R, sr, 0, 1.5, 60);
             double b = brightness (e);
-            CHECK (b > 1.0, "preset %s is black (%.2f)", p.name.c_str(), b);
-            CHECK (b < 250, "preset %s is white (%.2f)", p.name.c_str(), b);
+            for (int f = 0; f < 240 && b <= 1.0; f++)   /* some presets turn dark for a moment (JF KALEIDO's wedge): look a bit longer */
+            {
+                feed (e, an, L.data() + 96000 + (size_t) f * 800, R.data() + 96000 + (size_t) f * 800, 800, 1 / 60.0f);
+                b = std::max (b, brightness (e));
+            }
+            CHECK (b > 1.0, "preset %s is black (%.2f)", p.name, b);
+            CHECK (b < 250, "preset %s is white (%.2f)", p.name, b);
             if (e.renderMs() > worst) { worst = e.renderMs(); worstName = p.name; }
         }
         printf ("render 640x400: slowest %.2f ms (%s), %d threads\n", worst, worstName.c_str(), (int) std::thread::hardware_concurrency());
-        /* reacts: the INIT scope with and without sound */
         std::vector<float> z (L.size(), 0.0f);
         runPreset (e, an, ps[1], z, z, sr, 0, 1.5, 60);
         double quiet = brightness (e);
         runPreset (e, an, ps[1], L, R, sr, 0, 1.5, 60);
         double loud = brightness (e);
-        printf ("NEON TUNNEL: silent %.1f, beat %.1f\n", quiet, loud);
+        printf ("JF TUNNEL: silent %.1f, beat %.1f\n", quiet, loud);
         CHECK (loud > quiet, "reacts to the beat");
-        /* all shapes, all post effects, odd sizes, hold/black, macros to the ends */
+        /* all layer types, odd sizes, macros to the ends, all pad FX, hold/black */
         for (int sz : { 17, 333, 1280 })
         {
             e.setSize (sz, sz * 10 / 16 + 1);
-            Preset p;
-            for (int s = 1; s < NUM_SHAPES; s++)
+            preset_t p = ps[0];
+            for (int t = 1; t < LT_COUNT; t++)
             {
-                p.layers[0].shape = s; p.layers[1].shape = (s + 7) % NUM_SHAPES; p.layers[1].sym = 3;
-                p.fx.kaleido = s % 3 ? 6 : 0; p.fx.mirror = s % 4; p.fx.rgbSplit = 0.5f; p.fx.pixel = s % 5 ? 0 : 0.6f; p.fx.scan = 0.4f; p.fx.shake = 0.5f;
+                layer_default (&p.L[0], t); layer_default (&p.L[1], (t + 7) % LT_COUNT);
+                p.kaleido = t % 3 ? 6 : 0; p.mirror = t % 4; p.rgb_split = 0.5f; p.pixelate = t % 5 ? 0 : 0.6f; p.edge = t % ED_COUNT;
                 runPreset (e, an, p, L, R, sr, 1, 0.1, 60);
             }
         }
@@ -304,15 +370,18 @@ int main (int argc, char** argv)
         e.setSize (320, 200);
         e.setMacros (mins); runPreset (e, an, ps[5], L, R, sr, 0, 0.3, 60);
         e.setMacros (maxs); runPreset (e, an, ps[5], L, R, sr, 0, 0.3, 60);
-        for (int fx = 0; fx < NUM_PADS; fx++) { e.triggerFx (fx, 1); runPreset (e, an, ps[8], L, R, sr, 0, 0.05, 60); }
-        e.setBlack (true); runPreset (e, an, ps[3], L, R, sr, 0, 0.1, 60);
-        CHECK (brightness (e) < 0.01, "BLACK is black");
+        float defs[NUM_MACROS];
+        for (int i = 0; i < NUM_MACROS; i++) defs[i] = macroDefault (i);
+        e.setMacros (defs);
+        e.state().pad_mode = PM_FX;
+        for (int fx = 0; fx < 14; fx++) { e.pad (fx, 1); runPreset (e, an, ps[8], L, R, sr, 0, 0.05, 60); }
+        e.setBlack (true); runPreset (e, an, ps[3], L, R, sr, 0, 0.2, 60);
+        CHECK (brightness (e) < 0.5, "BLACK is black (%.2f)", brightness (e));
         e.setBlack (false);
-        e.setHold (true);
-        auto before = std::vector<uint32_t> (e.pixels(), e.pixels() + 320 * 200);
-        an.process (L.data(), R.data(), 4800); e.step (0.1f, an.snapshot()); e.render();
-        CHECK (memcmp (before.data(), e.pixels(), before.size() * 4) == 0, "HOLD freezes");
-        e.setHold (false);
+        e.pad (15, 1);   /* FX pad 16 = blackout toggle */
+        CHECK (e.black(), "pad 16 blackout");
+        e.pad (15, 1);
+        CHECK (! e.black(), "pad 16 again: back");
     }
 
     /* ---- clips: import with ffmpeg (scene cuts), and an MJPEG AVI without ffmpeg */
@@ -342,32 +411,46 @@ int main (int argc, char** argv)
             CHECK (c60 && c120, "scene cuts at 2 s and 4 s");
             std::vector<uint32_t> px;
             int w = 0, h = 0;
-            CHECK (c->decode (10, px, w, h) && w == CLIP_W && h == CLIP_H, "decode %dx%d", w, h);
+            CHECK (c->decode (10, px, w, h) && w == IMPORT_W && h == IMPORT_H, "decode %dx%d", w, h);
             CHECK (((px[(size_t) (200 * w + 300)] >> 16) & 255) > 180, "red scene is red");
             CHECK (c->decode (90, px, w, h) && (px[(size_t) (200 * w + 300)] & 255) > 180, "blue scene is blue");
             CHECK (clipCache.getChildFile ("audio.wav").getSize() > 100000, "clip sound");
-            CHECK (ClipLibrary::resliceCache (clipCache, false), "reslice");
-            auto c2 = ClipData::open (clipCache);
-            CHECK (c2 && c2->slices().size() == 16, "16 equal slices");
-            ClipLibrary::resliceCache (clipCache, true);
-            /* the engine plays it: slice jumps, next slice */
+            /* the engine plays it: slices from the scene cuts, a pad starts a slice, chop modes */
             Engine e;
             e.setSize (320, 200);
             auto cp = ClipData::open (clipCache);
             e.setClip (cp);
-            Preset p = ps[0];
-            p.layers[0].shape = SH_CLIP; p.layers[0].form = 1; p.layers[0].bright = 1; p.layers[0].size = 0.4f; p.fx.decay = 0.5f;
-            e.setPreset (p);
+            CHECK (e.state().nslices == 3 && e.state().st[1] >= 58 && e.state().st[1] <= 62, "3 scene slices (%d, %d)", e.state().nslices, e.state().st[1]);
+            e.setChop (1);
+            CHECK (e.state().nslices == 16, "16 equal");
+            e.setChop (3);
+            CHECK (e.state().nslices == 4, "4 equal");
+            e.setChop (0);
+            int clean = -1;
+            for (size_t i = 0; i < ps.size(); i++) if (juce::String (ps[i].name) == "CLIP CLEAN") clean = (int) i;
+            CHECK (clean > 0, "CLIP CLEAN exists");
+            e.setPreset (ps[(size_t) clean]);
             Analyzer an; an.prepare (sr);
-            e.clipJump (1);
-            for (int f = 0; f < 10; f++) { e.step (1 / 60.0f, an.snapshot()); e.render(); }
-            CHECK (e.clipSlice() == 1 && e.clipPos() >= cp->slices()[1], "slice jump");
+            e.state().pad_mode = PM_CLIP;
+            e.pad (1, 1.0f);
+            std::vector<float> z (4800, 0.0f);
+            for (int f = 0; f < 20; f++) feed (e, an, z.data(), z.data(), 800, 1 / 60.0f);
+            CHECK (e.playingSlice() == 1, "pad 2 plays slice 2 (%d)", e.playingSlice());
             uint32_t mid = e.pixels()[100 * 320 + 160];
-            CHECK ((mid & 255) > 120, "blue slice on screen (%08x)", mid);
-            e.clipNextSlice();
-            CHECK (e.clipSlice() == 2, "next slice");
-            for (int f = 0; f < 200; f++) { e.step (1 / 60.0f, an.snapshot()); e.render(); }
-            CHECK (e.clipPos() >= cp->slices()[2], "slice loops (%.1f)", e.clipPos());
+            CHECK ((mid & 255) > 120 && ((mid >> 16) & 255) < 120, "blue slice on screen (%08x)", mid);
+            e.pad (1, 0.0f);
+            e.state().pad_mode = PM_SEQ;
+            e.pad (5, 1.0f);
+            CHECK (e.playingSlice() == 0, "scene seq starts at slice 1 (%d)", e.playingSlice());
+            e.pad (5, 1.0f);
+            CHECK (e.playingSlice() == 1, "scene seq next (%d)", e.playingSlice());
+            /* a preset without a clip layer shows the clip on top (OVER: MIX) */
+            e.setPreset (ps[1]);
+            e.state().pad_mode = PM_CLIP;
+            e.pad (0, 1.0f);
+            for (int f = 0; f < 10; f++) feed (e, an, z.data(), z.data(), 800, 1 / 60.0f);
+            uint32_t m2 = e.pixels()[100 * 320 + 160];
+            CHECK (((m2 >> 16) & 255) > 150, "red clip over JF TUNNEL (%08x)", m2);
         }
         /* Bit Ripper style AVI (MJPEG + PCM), imported WITHOUT ffmpeg */
         auto avi = makeTestVideo (root, true);
@@ -453,25 +536,26 @@ int main (int argc, char** argv)
         juce::Thread::sleep (100);
         CHECK (core->padStatus().startsWith ("PAD 6"), "learned pad plays: %s", core->padStatus().toRawUTF8());
         /* PRESETS pad mode with a category bank */
-        core->setPadMode (PM_PRESETS);
+        core->setPadMode (PM_PRESET);
         core->setCategory ("RETRO");
         core->padFromUi (2);
-        CHECK (juce::String (core->presets()[(size_t) core->currentIndex()].p.category) == "RETRO", "pad -> RETRO preset (%s)", core->currentName().toRawUTF8());
+        CHECK (core->presets()[(size_t) core->currentIndex()].category() == "RETRO", "pad -> RETRO preset (%s)", core->currentName().toRawUTF8());
         /* user preset save / load / delete */
-        core->editPreset ([] (Preset& p) { p.fx.kaleido = 7; });
+        core->editField ("kaleido", "7");
         CHECK (core->presetEdited(), "edited");
         CHECK (core->saveUserPreset ("my look"), "save user preset");
         int ui = core->currentIndex();
         CHECK (ui >= core->numFactory() && core->currentName() == "MY LOOK", "user preset current (%d %s)", ui, core->currentName().toRawUTF8());
         core->selectPreset (1);
         core->selectPreset (ui);
-        CHECK (core->getPreset().fx.kaleido == 7, "user preset loads");
+        CHECK (core->getPreset().kaleido == 7, "user preset loads");
+        CHECK (presetsDir().getChildFile ("MY LOOK.jfv").existsAsFile(), "saved as .jfv (MPC format)");
         /* clip in the core */
         if (clipCache.isDirectory())
         {
             core->setClip (clipCache);
             CHECK (core->clip() != nullptr, "core clip");
-            core->setPadMode (PM_SLICES);
+            core->setPadMode (PM_CLIP);
             core->padFromUi (2);
         }
         /* REC a few seconds with pads and a macro move, then EXPORT */

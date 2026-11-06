@@ -5,7 +5,12 @@
 
 static const std::vector<std::string>& presetNames()
 {
-    static const std::vector<std::string> n = [] { std::vector<std::string> v; for (auto& p : jv::factoryPresets()) v.push_back (p.name); return v; }();
+    static const std::vector<std::string> n = [] {
+        std::vector<std::string> v { "INIT" };
+        preset_t p;
+        for (int i = 0; i < preset_factory_count(); i++) { preset_factory (i, &p); v.push_back (p.name); }
+        return v;
+    }();
     return n;
 }
 
@@ -78,7 +83,11 @@ void JFVizProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     {
         const auto m = meta.getMessage();
         if (m.isNoteOn()) vc->midiNote (m.getChannel(), m.getNoteNumber(), m.getFloatVelocity());
+        else if (m.isNoteOff()) vc->midiNote (m.getChannel(), m.getNoteNumber(), 0.0f);
     }
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            vc->transport (pos->getPpqPosition().orFallback (0.0), pos->getBpm().orFallback (0.0), pos->getIsPlaying());
 }
 
 juce::AudioProcessorEditor* JFVizProcessor::createEditor()

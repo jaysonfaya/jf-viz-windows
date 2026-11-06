@@ -16,9 +16,11 @@ extern const char* const QUALITY_NAMES[NUM_QUALITY];
 
 struct PresetEntry
 {
-    Preset p;
+    preset_t p;
     bool user = false;
     juce::File file;
+    juce::String name() const { return juce::String::fromUTF8 (p.name); }
+    juce::String category() const { return user ? juce::String ("USER") : juce::String (categoryName (p.cat + 1)); }
 };
 
 class Core : private juce::Thread
@@ -31,7 +33,8 @@ public:
     /* ---- audio thread */
     void prepare (double sampleRate);
     void audio (const float* const* ch, int numCh, int n);
-    void midiNote (int channel, int note, float vel);   // note on (vel > 0)
+    void transport (double ppq, double bpm, bool playing) { an.setTransport (ppq, bpm, playing); }
+    void midiNote (int channel, int note, float vel);   // note on (vel > 0), note off (vel 0)
 
     /* ---- picture (message thread) */
     void addViewer() { viewers++; notify(); }
@@ -55,8 +58,9 @@ public:
     int currentIndex() const { return curIndex.load(); }
     juce::String currentName() const;
     bool presetEdited() const { return edited.load(); }
-    Preset getPreset();
-    void editPreset (const std::function<void (Preset&)>& f);   // EDIT/FX tabs
+    preset_t getPreset();
+    void editField (const char* key, const juce::String& value);   // EDIT/FX tabs: "zoom", "L2.size" ...
+    void editLayer (int layer, const std::function<void (layer_t&)>& f);   // copy/paste/clear
     bool saveUserPreset (const juce::String& name);            // returns false if the name is empty
     bool deleteUserPreset (int index);
     void reloadUserPresets();
@@ -68,7 +72,7 @@ public:
 
     /* ---- pads */
     void padFromUi (int pad, float vel = 1.0f);
-    void setPadMode (int m) { padMode = juce::jlimit (0, NUM_PADMODES - 1, m); }
+    void setPadMode (int m);
     int getPadMode() const { return padMode.load(); }
     void startLearn (int onlyPad = -1);   // -1: pads 1..16 one after the other
     void stopLearn();
@@ -84,9 +88,12 @@ public:
     void setClip (const juce::File& cacheDir);   // empty: no clip
     juce::File clipDir() const;
     std::shared_ptr<const ClipData> clip();
-    void reslice (bool scenes);
+    void setChop (int mode);                     // 0 scenes, 1 16 equal, 2 8 equal, 3 4 equal
+    void clipSetting (const char* key, const juce::String& value);   // cl_mode, cl_over, cl_speed, cl_opacity, cl_rev, cl_hold
+    vstate_t stateCopy();
     void clipJump (int slice);
-    int clipSlice() { std::lock_guard<std::mutex> g (engMx); return eng.clipSlice(); }
+    int clipSlice() { std::lock_guard<std::mutex> g (engMx); return eng.playingSlice(); }
+    int numSlices() { std::lock_guard<std::mutex> g (engMx); return eng.state().nslices; }
 
     /* ---- view */
     void setHold (bool);
@@ -140,6 +147,7 @@ private:
     struct Map { int ch = -1, note = -1; };
     Map padMap[NUM_PADS];
     std::atomic<int> padMode { PM_FX }, learnPad { -1 };
+    int lastNoteFor[NUM_PADS] = {};
     bool learnOne = false;
     int lastLearnNote = -1;
     double lastLearnAt = 0;

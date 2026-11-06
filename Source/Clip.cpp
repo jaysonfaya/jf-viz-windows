@@ -108,7 +108,7 @@ std::shared_ptr<ClipData> ClipData::open (const juce::File& dir)
     c->dir = dir;
     c->name = info["name"].toString();
     c->source = info["source"].toString();
-    c->rate = juce::jlimit (1.0, 120.0, (double) info.getProperty ("fps", (double) CLIP_FPS));
+    c->rate = juce::jlimit (1.0, 120.0, (double) info.getProperty ("fps", (double) IMPORT_FPS));
     c->scenes = (bool) info.getProperty ("scenes", true);
     if (! readIndex (dir.getChildFile ("index.bin"), c->offs) || c->offs.empty()) scanMjpeg (video, c->offs);
     if (c->offs.empty()) return nullptr;
@@ -169,7 +169,7 @@ static bool importAvi (const juce::File& src, const juce::File& tmp, juce::Strin
     juce::MemoryOutputStream pcm;
     int ach = 0, arate = 0, abits = 0, streamNo = 0, audioStream = -1, videoStream = -1;
     bool mjpeg = false;
-    fps = CLIP_FPS;
+    fps = IMPORT_FPS;
     int frames = 0;
     std::function<void (int64_t, int64_t)> walk = [&] (int64_t a, int64_t b) {
         while (a + 8 <= b)
@@ -360,7 +360,7 @@ bool ClipLibrary::importNow (const juce::File& src, const juce::File& ff, juce::
     tmp.deleteRecursively();
     if (! tmp.createDirectory()) { err = "cannot create the cache folder"; return false; }
     if (progress) progress->store (0.02f);
-    double fps = CLIP_FPS;
+    double fps = IMPORT_FPS;
     bool ok = false;
     jv::logStep ("clip import: %s (ffmpeg %s)", src.getFullPathName().toRawUTF8(), ff.exists() ? ff.getFullPathName().toRawUTF8() : "none");
     if (ff.existsAsFile())
@@ -368,8 +368,8 @@ bool ClipLibrary::importNow (const juce::File& src, const juce::File& ff, juce::
         double dur = 0;
         juce::String tail;
         ok = runFfmpeg (ff, { "-hide_banner", "-nostdin", "-y", "-i", src.getFullPathName(), "-t", "600", "-an", "-vf",
-                              juce::String ("fps=") + juce::String (CLIP_FPS) + ",scale=" + juce::String (CLIP_W) + ":" + juce::String (CLIP_H)
-                                  + ":force_original_aspect_ratio=increase,crop=" + juce::String (CLIP_W) + ":" + juce::String (CLIP_H),
+                              juce::String ("fps=") + juce::String (IMPORT_FPS) + ",scale=" + juce::String (IMPORT_W) + ":" + juce::String (IMPORT_H)
+                                  + ":force_original_aspect_ratio=increase,crop=" + juce::String (IMPORT_W) + ":" + juce::String (IMPORT_H),
                               "-q:v", "4", "-f", "mjpeg", tmp.getChildFile ("video.mjpg").getFullPathName() }, progress, dur, tail);
         if (! ok) err = "ffmpeg could not read the video: " + tail.fromLastOccurrenceOf ("\n", false, false).trim().substring (0, 120);
         if (ok)
@@ -413,7 +413,7 @@ bool ClipLibrary::resliceCache (const juce::File& dir, bool scenes)
     if (auto* a = info["cuts"].getArray()) for (auto& s : *a) cuts.push_back ((int) s);
     int frames = (int) info["frames"];
     if (frames <= 0) { if (auto c = ClipData::open (dir)) frames = c->frames(); }
-    writeInfo (dir, info["name"].toString(), info["source"].toString(), (double) info.getProperty ("fps", (double) CLIP_FPS), scenes,
+    writeInfo (dir, info["name"].toString(), info["source"].toString(), (double) info.getProperty ("fps", (double) IMPORT_FPS), scenes,
                makeSlices (frames, cuts, scenes), cuts, frames);
     return true;
 }

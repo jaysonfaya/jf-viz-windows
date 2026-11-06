@@ -1,6 +1,6 @@
-# JF VIZ Desktop 1.0.0 (JJ DA PLUG)
+# JF VIZ Desktop 1.1.0 (JJ DA PLUG)
 
-Audio-reaktiver Visualizer als Plugin für den PC: VST2 (für MPC 2), VST3, AU und Standalone. Die Desktop-Version von JF VIZ für die MPC Live.
+Audio-reaktiver Visualizer als Plugin für den PC: VST2 (für MPC 2), VST3, AU und Standalone. Ab 1.1.0 läuft darin **dieselbe Engine wie in JF VIZ auf der MPC Live**: dieselben 66 Presets (plus INIT), dieselben Formen, Farben und Effekte. Presets sind austauschbar.
 
 ## Installieren
 
@@ -15,13 +15,20 @@ Audio-reaktiver Visualizer als Plugin für den PC: VST2 (für MPC 2), VST3, AU u
 
 JF VIZ ist ein **Insert-Effekt**. Leg es auf den Master oder auf eine Spur. Der Ton läuft unverändert durch, das Bild hört nur zu.
 
-- **VIZ:** das Bild und 16 Macros (Intensität, Tempo, Farbe, Helligkeit, Form, Grösse, Richtung, Drehung, Spuren, Warp, Kaleido, Palette, RGB-Split, Spiegel, Preset, Beat-Empfindlichkeit). Alle Macros sind Host-Parameter: Q-Links in MPC 2, Automation in jeder DAW. Mit Doppelklick aufs Bild oder FULL SCREEN kommt das Vollbild, auf einem zweiten Bildschirm oder Beamer, wenn einer angeschlossen ist. ESC oder Doppelklick schliesst es, ← → wechselt das Preset, R = Zufall, H = Hold, B = Schwarz, S = nächster Bildschirm.
-- **PRESETS:** 67 Presets in 10 Kategorien (INIT, Tunnel, Liquid, Geometry, Particle, Waves, Retro, Psycho, Clip, JF), dazu eigene unter USER.
-- **EDIT:** bis zu 6 Ebenen. Pro Ebene eine von 23 Formen, worauf sie reagiert (Kick, Snare, Hats, Bass, Mitten, Höhen, Beat, Pads, Pegel) und was sich bewegt (Grösse, Leuchten, Drehung, Position, Farbe, Anzahl).
-- **FX:** MilkDrop-Bewegung (Spuren, Zoom, Drehung, Warp, Strudel, Drift, Kick-Zoom) und Effekte obendrauf (Kaleidoskop, Spiegel, RGB-Split, Strobe, Invert, Shake, Pixel, Scanlines).
-- **CLIPS:** Videos in `Dokumente/JJ DA PLUG/JF VIZ/Clips` legen oder mit ADD VIDEO wählen. Sie werden importiert und an den Szenenwechseln in bis zu 16 Stücke geschnitten. AVI-Dateien mit MJPEG (z. B. Bit-Ripper-Aufnahmen) gehen ohne ffmpeg. Für MP4, MOV, GIF usw. lädt INSTALL FFMPEG ffmpeg herunter (Windows/macOS).
-- **PADS:** MIDI-Noten 36–51 sind die Pads 1–16, auf jedem Kanal. LEARN 1–16 lernt deinen Controller Pad für Pad. Modi: CLIP SLICES, SCENE SEQ, PRESETS, FX. In MPC 2 eine MIDI-Spur auf die Spur mit JF VIZ schicken.
-- **REC:** nimmt den Ton und alles auf, was du machst. EXPORT rechnet das neu in voller Qualität: 1080p, 720p, 9:16 (Reels), 1:1, 4:5, 30 oder 60 fps. Mit ffmpeg entsteht eine MP4-Datei, sonst eine AVI. Die Dateien landen in `Dokumente/JJ DA PLUG/JF VIZ/Exports`.
+- **VIZ:** das Bild und die 16 Macros der MPC-Version: Intensität, Tempo, Farbe, Helligkeit, Form, Grösse, Richtung, Drehung, Spuren, Warp, Kaleido, Farbpalette, RGB-Split, Spiegel, Preset und Beat-Empfindlichkeit. Alle Macros sind Host-Parameter, also Q-Links in MPC 2 und Automation in jeder DAW. Mit Doppelklick aufs Bild oder FULL SCREEN kommt das Vollbild auf den zweiten Bildschirm oder Beamer, wenn einer angeschlossen ist. ESC oder Doppelklick schliesst es. ← → wechselt das Preset, R = Zufall, H = Hold, B = Schwarz, S = nächster Bildschirm. Ein gedrehtes Macro wird im Vollbild kurz eingeblendet.
+- **PRESETS:** INIT und die 66 Presets der MPC in 9 Kategorien, dazu eigene unter USER.
+- **EDIT:** alle Einstellungen der 6 Ebenen, genau wie auf der MPC: Form, Quelle, was sich bewegt, Farben, Blend, Spuren, Grösse, Anzahl, Reaktion …
+- **FX:** alle Einstellungen des ganzen Bildes, also Spuren, Zoom, Warp, Strudel, Ränder, Kaleido, Spiegel, RGB-Split, Strobe, Vignette, Kontrast …
+- **CLIPS:** Videos in `Dokumente/JJ DA PLUG/JF VIZ/Clips` legen oder mit ADD VIDEO wählen. Sie werden importiert und an den Szenenwechseln geschnitten (SCENES, 16, 8 oder 4 Stücke).
+  - Ein Pad spielt ein Stück, als ONE SHOT, LOOP oder GATE. Dazu gibt es Tempo, Deckkraft und Rückwärts.
+  - Liegt kein Clip-Layer im Preset, kommt der Clip darüber (MIX, ADD, SCREEN, KEY).
+  - AVI mit MJPEG (z. B. Bit-Ripper-Aufnahmen) geht ohne ffmpeg. Für MP4, MOV, GIF usw. lädt INSTALL FFMPEG ffmpeg herunter (Windows/macOS).
+- **PADS:** MIDI-Noten 36–51 sind die Pads 1–16, auf jedem Kanal. LEARN 1–16 lernt deinen Controller Pad für Pad. Die Modi sind CLIP SLICES, SCENE SEQ, PRESETS und FX. FX 15 ist FREEZE, FX 16 BLACKOUT (beide schalten ein und aus). In MPC 2 eine MIDI-Spur auf die Spur mit JF VIZ schicken.
+- **REC:** nimmt den Ton und alles auf, was du machst. EXPORT rechnet das neu in voller Qualität: 1080p, 720p, 9:16 (Reels), 1:1 oder 4:5, mit 30 oder 60 fps. Mit ffmpeg entsteht eine MP4-Datei, sonst eine AVI. Die Dateien landen in `Dokumente/JJ DA PLUG/JF VIZ/Exports`.
+
+## Presets zwischen MPC und PC
+
+Eigene Presets sind `.jfv`-Dateien, im gleichen Textformat wie auf der MPC. Die `U01.jfv` … aus `MPC Documents/JF VIZ/Presets` kannst du nach `Dokumente/JJ DA PLUG/JF VIZ/Presets` kopieren, dann erscheinen sie unter USER. Das geht auch umgekehrt.
 
 ## Wenn etwas nicht geht
 

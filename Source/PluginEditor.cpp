@@ -139,7 +139,8 @@ void JFVizEditor::toggleFullScreen()
     for (int i = 0; i < n; i++) if (ds.displays[i].totalArea.contains (getScreenBounds().getCentre())) here = i;
     int d = n > 1 ? (here + 1) % n : here;
     jv::logStep ("full screen on display %d of %d", d, n);
-    full = std::make_unique<FullScreen> (proc.core(), d, [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<JFVizEditor> (this)] { if (sp) sp->full.reset(); }); });
+    juce::Component::SafePointer<JFVizEditor> safe (this);
+    full = std::make_unique<FullScreen> (proc.core(), d, [safe] { juce::MessageManager::callAsync ([safe] { if (auto* e = safe.getComponent()) e->full.reset(); }); });
 }
 
 void JFVizEditor::timerCallback()

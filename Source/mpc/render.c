@@ -152,7 +152,10 @@ static void build_pal(pal_t *p, const layer_t *L, float hue_shift) {
     case CM_MONO: pal_stops(p, P_MONO, 2); break;
     default: pal_stops(p, P_TOON, 6); break;
     }
-    if (L->hue + hue_shift != 0 || L->sat != 1) pal_hue(p, L->hue + hue_shift, L->sat);
+    /* desktop fix: a named palette keeps its colours at the default hue (0.55, layer_default). Before, that default turned every
+     * named palette by 0.55 turns (gold came out blue, fire turquoise); now the hue only shifts it relative to the default. */
+    float sh = L->hue - 0.55f + hue_shift;
+    if (fabsf(sh) > 1e-4f || L->sat != 1) pal_hue(p, sh, L->sat);
 }
 
 /* ------------------------------------------------------------------ thread pool */

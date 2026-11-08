@@ -18,7 +18,25 @@ juce::File dataDir()
 }
 juce::File clipsDir() { return dataDir().getChildFile ("Clips"); }
 juce::File cacheRoot() { return clipsDir().getChildFile (".jfviz"); }
-juce::File exportsDir() { return dataDir().getChildFile ("Exports"); }
+// 1.3: exports go into the shared clip folder (JJ SYNC sends it to the MPCs), like JF VIZ 1.4 on the MPC
+juce::File exportsDir() { return clipsDir().getChildFile ("JF VIZ EXPORT"); }
+
+// The clip folder has one level of subfolders (BIT RIPPER, JF VIZ REC, JF VIZ EXPORT, THE PUBLISHER ...), kept the same on
+// every device by JJ SYNC 1.1. ".jfviz" (the import cache) and other dot folders are not clip folders.
+static juce::Array<juce::File> clipFiles()
+{
+    juce::Array<juce::File> all = clipsDir().findChildFiles (juce::File::findFiles, false);
+    for (auto& d : clipsDir().findChildFiles (juce::File::findDirectories, false))
+        if (! d.getFileName().startsWithChar ('.') && ! d.getFileName().endsWith (".jfclip"))
+            all.addArray (d.findChildFiles (juce::File::findFiles, false));
+    return all;
+}
+// made by JF VIZ (MPC or PC) or THE PUBLISHER: there to be sent and posted, not imported by itself
+static bool ownVideo (const juce::String& n)
+{
+    return n.startsWith ("JF VIZ REC") || n.startsWith ("JF VIZ - SCREEN REC") || n.startsWith ("JF VIZ - EXPORT") || n.startsWith ("THE PUBLISHER")
+           || n.startsWith ("JF VIZ ");
+}
 juce::File presetsDir() { return dataDir().getChildFile ("Presets"); }
 
 static juce::String exeName (const char* n)
@@ -430,7 +448,7 @@ std::vector<ClipLibrary::Item> ClipLibrary::list()
     std::vector<Item> out;
     std::map<juce::String, bool> inFolder;
     juce::ScopedLock g (lock);
-    for (auto& f : clipsDir().findChildFiles (juce::File::findFiles, false))
+    for (auto& f : clipFiles())
     {
         if (! isVideoFile (f) || f.getFileName().startsWithChar ('.')) continue;
         Item it;
@@ -472,9 +490,10 @@ void ClipLibrary::rescan()
     clipsDir().createDirectory();
     if (! autoImport.load()) return;
     juce::ScopedLock g (lock);
-    for (auto& f : clipsDir().findChildFiles (juce::File::findFiles, false))
+    for (auto& f : clipFiles())
     {
         if (! isVideoFile (f) || f.getFileName().startsWithChar ('.')) continue;   // xyz.avi.part is not a video yet
+        if (ownVideo (f.getFileName())) continue;   // tap to import one anyway
         auto key = f.getFullPathName();
         if (failed.count (key) || queue.contains (f) || current == key) continue;
         if (cacheFor (f).getChildFile ("info.json").existsAsFile()) continue;

@@ -1,4 +1,4 @@
-# JF VIZ Desktop 1.2.0 (JJ DA PLUG)
+# JF VIZ Desktop 1.3.0 (JJ DA PLUG)
 
 Audio-reaktiver Visualizer als Plugin für den PC: VST2 (für MPC 2), VST3, AU und Standalone. Ab 1.1.0 läuft darin **dieselbe Engine wie in JF VIZ auf der MPC Live**: dieselben 66 Presets (plus INIT), dieselben Formen, Farben und Effekte. Presets sind austauschbar.
 
@@ -44,3 +44,8 @@ Eigene Presets sind `.jfv`-Dateien, im gleichen Textformat wie auf der MPC. Die 
 `Dokumente/JJ DA PLUG/JF VIZ/log.txt` hält fest, was das Plugin macht. Unter Windows notiert es dort auch Abstürze im Plugin.
 
 VST2 ist nur für den eigenen Gebrauch gedacht, Steinberg vergibt keine VST2-Lizenzen mehr. CREATOR: JJ DA PLUG.
+
+## 1.3.0 (2026-11-08) – Ordnung im Clips-Ordner
+- Die Clips-Liste und AUTO IMPORT lesen auch die Unterordner von `Dokumente/JJ DA PLUG/JF VIZ/Clips` (BIT RIPPER, JF VIZ REC, JF VIZ EXPORT, THE PUBLISHER …), so wie JF VIZ 1.4 auf der MPC. JJ SYNC 1.1 hält sie überall gleich.
+- Eigene Aufnahmen und Exports (JF VIZ …, THE PUBLISHER …) werden nicht automatisch importiert.
+- EXPORT schreibt nach `Clips/JF VIZ EXPORT/JF VIZ - EXPORT - PC - …mp4`, damit JJ SYNC sie zu den MPCs bringt (vorher `JF VIZ/Exports`).

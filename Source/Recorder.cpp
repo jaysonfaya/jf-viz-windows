@@ -338,7 +338,7 @@ void Exporter::run()
     auto ff = findFfmpeg();
     exportsDir().createDirectory();
     const auto& F = EXPORT_FORMATS[fmt];
-    auto name = "JF VIZ " + take.getFileName().fromFirstOccurrenceOf ("TAKE ", false, false) + " " + juce::String (F.name).replaceCharacter (':', 'x') + " " + juce::String (rate) + "fps";
+    auto name = "JF VIZ - EXPORT - PC - " + take.getFileName().fromFirstOccurrenceOf ("TAKE ", false, false) + " " + juce::String (F.name).replaceCharacter (':', 'x') + " " + juce::String (rate) + "fps";
     auto out = exportsDir().getChildFile (name + (ff.existsAsFile() ? ".mp4" : ".avi"));
     juce::String err;
     auto t0 = juce::Time::getMillisecondCounterHiRes();

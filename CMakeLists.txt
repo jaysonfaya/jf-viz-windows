@@ -3,7 +3,7 @@
 #   cmake --build build --config Release
 # Options: JV_VST2=ON builds the VST2 plug-in from the freely written ABI in vst2abi/. JV_TESTS=ON builds the tests.
 cmake_minimum_required(VERSION 3.22)
-project(JFVizDesktop VERSION 1.2.0 LANGUAGES C CXX)
+project(JFVizDesktop VERSION 1.3.0 LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -288,8 +288,10 @@ bool Exporter::renderTake (const juce::File& take, int W, int H, int fps, const 
         juce::ChildProcess cp;
         juce::StringArray a { ff.getFullPathName(), "-hide_banner", "-nostdin", "-y", "-framerate", juce::String (fps), "-f", "mjpeg",
                               "-i", tmp.getChildFile ("video.mjpg").getFullPathName(), "-i", take.getChildFile ("audio.wav").getFullPathName(),
-                              "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
-                              "-c:a", "aac", "-b:a", "320k", "-shortest", "-movflags", "+faststart", outFile.getFullPathName() };
+                              "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                              // Instagram / TikTok / YouTube ready: a keyframe every 2 s, at most 12 Mbps, AAC 128k 48 kHz
+                              "-profile:v", "high", "-g", juce::String (fps * 2), "-keyint_min", juce::String (fps * 2), "-maxrate", "12M", "-bufsize", "24M",
+                              "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-shortest", "-movflags", "+faststart", outFile.getFullPathName() };
         ok = cp.start (a, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr);
         juce::String log;
         char b[4096];

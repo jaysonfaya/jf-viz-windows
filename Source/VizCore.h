@@ -93,6 +93,13 @@ public:
     void clipSetting (const char* key, const juce::String& value);   // cl_mode, cl_over, cl_speed, cl_opacity, cl_rev, cl_hold
     vstate_t stateCopy();
     void clipJump (int slice);
+    /* 1.4: several clips on the pads, every pad its own clip with start/end */
+    void picksToPads (const juce::Array<juce::File>& cacheDirs, int firstPad);   // pick k goes to pad firstPad+k
+    void setPadClip (int pad, const juce::File& cacheDir);   // empty: the pad plays nothing
+    void setPadRange (int pad, int startFrame, int endFrame);
+    void setPadFx (int pad, int slot, int fx);                // slot 0/1; fx: -1 none, 0..15 FX_NAMES, 16.. NEXT/PREV/RANDOM PRESET
+    std::shared_ptr<const ClipData> bankClip (int b);
+    juce::File bankDir (int b) const { return b >= 0 && b < NSLICE ? bankDirs[b] : juce::File(); }
     int clipSlice() { std::lock_guard<std::mutex> g (engMx); return eng.playingSlice(); }
     int numSlices() { std::lock_guard<std::mutex> g (engMx); return eng.state().nslices; }
 
@@ -161,6 +168,10 @@ private:
 
     juce::SharedResourcePointer<ClipLibrary> lib;
     juce::File curClip;
+    juce::File bankDirs[NSLICE];
+    int bankFor (const juce::File& dir, std::shared_ptr<ClipData>* opened);   // engMx held; -1 if it can't be opened
+    void logPads();                                                           // engMx held
+    void restoreBanks (const juce::var& banks, const vstate_t& padsFrom);     // engMx held
     double lastScan = 0;
     std::atomic<bool> holdOn { false }, blackOn { false };
     Recorder rec;

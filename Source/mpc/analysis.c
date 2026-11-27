@@ -1,6 +1,8 @@
 /* JF VIZ (JJ DA PLUG): audio analysis, see analysis.h. */
 #include "analysis.h"
-#include "compat.h"
+#ifdef JV_DESKTOP
+#include "compat.h"   /* strcasecmp, M_PI with MSVC */
+#endif
 #include <math.h>
 #include <string.h>
 

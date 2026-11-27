@@ -420,11 +420,12 @@ int main (int argc, char** argv)
             e.setSize (320, 200);
             auto cp = ClipData::open (clipCache);
             e.setClip (cp);
-            CHECK (e.state().nslices == 3 && e.state().st[1] >= 58 && e.state().st[1] <= 62, "3 scene slices (%d, %d)", e.state().nslices, e.state().st[1]);
+            CHECK (e.state().nslices == 16 && e.state().st[1] >= 58 && e.state().st[1] <= 62 && e.state().st[3] == e.state().st[0],
+                   "3 scene slices on 16 pads (%d, %d)", e.state().nslices, e.state().st[1]);
             e.setChop (1);
-            CHECK (e.state().nslices == 16, "16 equal");
+            CHECK (e.state().nslices == 16 && e.state().st[15] > e.state().st[14], "16 equal");
             e.setChop (3);
-            CHECK (e.state().nslices == 4, "4 equal");
+            CHECK (e.state().st[4] == e.state().st[0] && e.state().st[1] == 45, "4 equal (%d)", e.state().st[1]);
             e.setChop (0);
             int clean = -1;
             for (size_t i = 0; i < ps.size(); i++) if (juce::String (ps[i].name) == "CLIP CLEAN") clean = (int) i;
@@ -461,6 +462,43 @@ int main (int argc, char** argv)
         CHECK (ca && std::abs (ca->frames() - 150) <= 2 && std::abs (ca->fps() - 25) < 0.1, "avi frames %d fps %.2f", ca ? ca->frames() : -1, ca ? ca->fps() : 0.0);
         CHECK (ClipLibrary::cacheFor (avi).getChildFile ("audio.wav").getSize() > 100000, "avi sound");
         CHECK (ca && ca->sceneCuts.size() >= 2, "avi scene cuts %d", ca ? (int) ca->sceneCuts.size() : -1);
+        /* 1.4: two clips on the pads, every pad its own start/end; Q-Link effects */
+        {
+            Engine e;
+            e.setSize (320, 200);
+            e.setClip (ClipData::open (clipCache));
+            e.setBank (1, ca);
+            e.assign (3, 1, 10, 20);
+            CHECK (e.state().pclip[3] == 1 && e.state().st[3] == 10 && e.state().en[3] == 20 && e.state().pclip[0] == 0, "pad 4 = clip 2, 10-20");
+            e.state().pad_mode = PM_CLIP;
+            e.state().cl_mode = CLM_LOOP;
+            e.pad (3, 1.0f);
+            Analyzer an; an.prepare (48000);
+            std::vector<float> z (4800, 0.0f);
+            bool inRange = true;
+            for (int f = 0; f < 40; f++)
+            {
+                feed (e, an, z.data(), z.data(), 800, 1 / 60.0f);
+                int bk = -1, fi = vs_frame (&e.state(), &bk);
+                inRange &= bk == 1 && fi >= 10 && fi < 20;
+            }
+            CHECK (inRange, "pad 4 loops clip 2 inside 10-20");
+            e.assign (3, -1, 0, 0);
+            CHECK (e.state().pclip[3] == -1, "pad 4 cleared");
+            float m[NUM_MACROS];
+            for (int i = 0; i < NUM_MACROS; i++) m[i] = macroDefault (i);
+            m[M_FADE] = 1;
+            e.setMacros (m);
+            for (int f = 0; f < 5; f++) feed (e, an, z.data(), z.data(), 800, 1 / 60.0f);
+            uint32_t mx = 0;
+            for (int i = 0; i < 320 * 200; i++) mx = std::max (mx, e.pixels()[i] & 0xffffffu);
+            CHECK (mx < 0x080808u, "FADE OUT 100 %% = black (%06x)", mx);
+            for (int i = M_STROBE; i <= M_FADE; i++) m[i] = 0.8f;
+            m[M_FADE] = 0;
+            e.setMacros (m);
+            for (int f = 0; f < 30; f++) feed (e, an, z.data(), z.data(), 800, 1 / 60.0f);
+            CHECK (e.state().q_glitch > 0.79f && macroText (M_STROBE, 0) == "OFF" && HOST_ORDER[8] == M_STROBE && HOST_ORDER[15] == M_FADE, "Q-Link FX");
+        }
         /* a half-written file is ignored, a garbage file fails cleanly */
         auto junk = clipsDir().getChildFile ("junk.mp4");
         junk.replaceWithText ("this is no video");

@@ -189,6 +189,7 @@ static void applyEvent (Engine& eng, const juce::var& e)
         }
     }
     else if (type == "clip") eng.setClip (ClipData::open (juce::File (e["dir"].toString())));
+    else if (type == "bank") eng.setBank ((int) e["b"], ClipData::open (juce::File (e["dir"].toString())));
     else if (type == "hold") eng.setHold ((bool) e["on"]);
     else if (type == "black") eng.setBlack ((bool) e["on"]);
 }
@@ -214,7 +215,14 @@ bool Exporter::renderTake (const juce::File& take, int W, int H, int fps, const 
         vs_parse (&v, info["state"].toString().toRawUTF8());
     }
     applyEvent (eng, info["startMacros"]);
-    if (info["clip"].toString().isNotEmpty()) eng.setClip (ClipData::open (juce::File (info["clip"].toString())));
+    if (auto* bk = info["banks"].getArray())   /* 1.4: every pad its own clip */
+    {
+        vstate_t pads = eng.state();
+        for (int b = 0; b < juce::jmin (NSLICE, bk->size()); b++)
+            if (bk->getReference (b).toString().isNotEmpty()) eng.setBank (b, ClipData::open (juce::File (bk->getReference (b).toString())));
+        for (int p = 0; p < NSLICE; p++) eng.assign (p, eng.bank (pads.pclip[p]) ? pads.pclip[p] : -1, pads.st[p], pads.en[p]);
+    }
+    else if (info["clip"].toString().isNotEmpty()) eng.setClip (ClipData::open (juce::File (info["clip"].toString())));
     Analyzer an;
     an.prepare (sr);
     an.setSensitivity (eng.sensitivity());

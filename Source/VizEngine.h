@@ -33,9 +33,13 @@ public:
     float renderMs() const { return lastMs; }
 
     void pad (int pad, float vel);          // vel 0 = release
-    void setClip (std::shared_ptr<const ClipData> c);
-    std::shared_ptr<const ClipData> clip() const { return clipData; }
-    void setChop (int mode);                // 0 scenes, 1 16 equal, 2 8 equal, 3 4 equal
+    /* clips: up to 16 banks; every pad plays its own bank from a start to an end frame (vstate pclip/st/en) */
+    void setClip (std::shared_ptr<const ClipData> c);   // one clip, chopped onto all 16 pads (clears the other banks)
+    std::shared_ptr<const ClipData> clip() const;      // the clip of pad 1 (or the first bank in use)
+    void setBank (int b, std::shared_ptr<const ClipData> c);   // nullptr clears the bank (and its pads)
+    std::shared_ptr<const ClipData> bank (int b) const { return b >= 0 && b < NSLICE ? banks[b] : nullptr; }
+    void assign (int pad, int b, int st, int en) { vs_assign (&vs, pad, b, st, en); }   // b < 0 clears the pad
+    void setChop (int mode);                // chops the clip of pad 1 onto all pads: 0 scenes, 1 16 equal, 2 8, 3 4
     void setHold (bool h) { vs.pf.freeze = h ? 1 : 0; }
     void setBlack (bool b) { vs.pf.blackout = b ? 1 : 0; }
     bool hold() const { return vs.pf.freeze || vs.freeze_t; }
@@ -51,10 +55,11 @@ private:
     int W = 0, H = 0, threads = 2;
     std::vector<uint32_t> out;
     float lastMs = 0, sens = 0.5f;
-    std::shared_ptr<const ClipData> clipData;
+    std::shared_ptr<const ClipData> banks[NSLICE];
     std::vector<uint8_t> clipRgb;
     std::vector<uint32_t> tmpPx;
-    int decoded = -1, cw = 0, ch = 0;
+    int decoded = -1, decodedBank = -1, cw = 0, ch = 0;
+    const ClipData* decodedPtr = nullptr;
     int lastPadHits = 0;
     viz_in_t in0 {};
 };

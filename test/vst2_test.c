@@ -65,7 +65,7 @@ int main (int argc, char** argv)
     CHECK (fx->flags & (1 << 4), "CanReplacing");
     CHECK (fx->flags & (1 << 5), "ProgramChunks");
     CHECK (fx->flags & 1, "HasEditor");
-    CHECK (fx->params == 16, "params %d", fx->params);
+    CHECK (fx->params == 23, "params %d", fx->params);
     CHECK (fx->programs >= 61, "programs %d", fx->programs);
     CHECK (fx->process != NULL, "processReplacing");
     fx->dispatch (fx, 0, 0, 0, NULL, 0);                   /* effOpen */

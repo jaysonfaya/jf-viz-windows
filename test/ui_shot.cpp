@@ -14,6 +14,14 @@ int main (int argc, char** argv)
     proc->prepareToPlay (48000, 512);
     auto& core = proc->core();
     if (argc > 2) core.setClip (juce::File (argv[2]));
+    if (argc > 3)   /* a second clip: pads 1 and 2 get different clips, pad 2 fires STROBE too */
+    {
+        juce::Array<juce::File> picks { juce::File (argv[2]), juce::File (argv[3]) };
+        core.picksToPads (picks, 0);
+        core.setPadRange (0, 0, 60);
+        core.setPadFx (1, 0, 2);
+        core.setPadMode (PM_CLIP);
+    }
     std::atomic<bool> stop { false };
     std::thread audio ([&] {
         juce::AudioBuffer<float> b (2, 512);

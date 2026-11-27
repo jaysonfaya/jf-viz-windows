@@ -146,9 +146,10 @@ public:
     {
         addAndMakeVisible (view);
         view.onDoubleClick = [this] { ctx.fullScreen(); };
-        for (int i = 0; i < NUM_MACROS; i++)
+        for (int h = 0; h < NUM_MACROS; h++)   /* host order: Q-Links 1-8 left, 9-16 (effects) right, the rest under the picture */
         {
-            auto* k = knobs.add (new Knob (MACRO_NAMES[i]));
+            const int i = HOST_ORDER[h];
+            auto* k = knobs.add (new Knob (h < NUM_QLINKS ? juce::String (h + 1) + " " + MACRO_NAMES[i] : juce::String (MACRO_NAMES[i])));
             k->attach (ctx.proc.params, MACRO_IDS[i]);
             if (i == M_PRESET) k->text = [this] (double) { return ctx.core.currentName(); };
             else k->text = [i] (double v) { return juce::String::fromUTF8 (macroText (i, (float) v).c_str()); };
@@ -159,22 +160,29 @@ public:
     }
     void resized() override
     {
-        for (int i = 0; i < NUM_MACROS; i++)
+        for (int h = 0; h < NUM_QLINKS; h++)
         {
-            int side = i < 8 ? 0 : 1, k = i % 8, colm = k % 2, row = k / 2;
+            int side = h < 8 ? 0 : 1, k = h % 8, colm = k % 2, row = k / 2;
             int x = side == 0 ? 12 + colm * 104 : TW - 12 - 208 + colm * 104;
-            knobs[i]->setBounds (x, 8 + row * 136, 104, 132);
+            knobs[h]->setBounds (x, 30 + row * 136, 104, 132);
         }
-        view.setBounds (232, 8, 816, 510);
-        int y = 530, w = 816 / 7;
+        view.setBounds (232, 8, 816, 440);
+        int extra = NUM_MACROS - NUM_QLINKS, kw = 816 / extra;
+        for (int h = NUM_QLINKS; h < NUM_MACROS; h++) knobs[h]->setBounds (232 + (h - NUM_QLINKS) * kw, 452, kw, 104);
+        int y = 562, w = 816 / 7;
         Btn* bs[] = { &prev, &next, &rnd, &hold, &black, &full, &recB };
-        for (int i = 0; i < 7; i++) bs[i]->setBounds (232 + i * w, y, w - 6, 50);
+        for (int i = 0; i < 7; i++) bs[i]->setBounds (232 + i * w, y, w - 6, 46);
     }
     void paint (juce::Graphics& g) override
     {
+        g.setFont (bebas (18));
+        g.setColour (col::cyan);
+        g.drawText ("Q-LINKS 1-8: MACROS", 12, 6, 208, 22, juce::Justification::centred);
+        g.setColour (col::gold);
+        g.drawText ("Q-LINKS 9-16: EFFECTS", TW - 220, 6, 208, 22, juce::Justification::centred);
         g.setColour (col::dim);
-        g.setFont (sans (14));
-        g.drawText ("16 MACROS = HOST PARAMETERS (Q-LINKS / AUTOMATION)   -   DOUBLE-CLICK THE PICTURE FOR FULL SCREEN", 232, 590, 816, 20, juce::Justification::centred);
+        g.setFont (sans (13));
+        g.drawText ("HOST PARAMETERS 1-16 = Q-LINKS (MPC 2: Q-LINKS > PLUGIN)   -   DOUBLE-CLICK THE PICTURE FOR FULL SCREEN", 232, 614, 816, 20, juce::Justification::centred);
     }
     void refresh() override
     {
@@ -432,7 +440,8 @@ public:
         list.setRowHeight (40);
         addAndMakeVisible (list);
         addAndMakeVisible (view);
-        for (auto* b : { &addB, &folderB, &importB, &useB, &noneB, &autoB, &ffB, &showB }) addAndMakeVisible (b);
+        for (auto* b : { &addB, &folderB, &importB, &useB, &noneB, &autoB, &ffB, &showB, &pickB, &toPadsB, &clearPickB }) addAndMakeVisible (b);
+        toPadsB.setAccent (col::gold);
         slices.onChange = [this] (int i) { ctx.core.setChop (i); thumbsFor = {}; thumbSig = -1; };
         addAndMakeVisible (slices);
         mode.onChange = [this] (int i) { ctx.core.clipSetting ("cl_mode", juce::String (i)); };
@@ -455,12 +464,14 @@ public:
         speed.setBounds (1024, 376, 244, 40);
         opac.setBounds (1024, 422, 244, 40);
         revB.setBounds (1024, 470, 244, 40);
+        pickB.setBounds (1024, 520, 244, 40);
+        toPadsB.setBounds (1024, 566, 160, 40); clearPickB.setBounds (1190, 566, 78, 40);
     }
     void paint (juce::Graphics& g) override
     {
         g.setFont (bebas (18));
         g.setColour (col::dim);
-        g.drawText ("SLICES", 1026, 72, 200, 20, juce::Justification::left);
+        g.drawText ("CHOP PAD 1'S CLIP ON 16", 1026, 72, 240, 20, juce::Justification::left);
         g.drawText ("PAD PLAYS A SLICE", 1026, 232, 240, 20, juce::Justification::left);
         g.drawText ("OVER THE PRESET", 1026, 298, 240, 20, juce::Justification::left);
         auto c = ctx.core.clip();
@@ -471,7 +482,7 @@ public:
             g.drawFittedText (c->name.toUpperCase(), 1026, 150, 240, 50, juce::Justification::topLeft, 2);
             g.setFont (bebas (18));
             g.setColour (col::dim);
-            g.drawText (juce::String (c->seconds(), 1) + " S   " + juce::String (c->frames()) + " FRAMES   " + juce::String (nsl) + " SLICES",
+            g.drawText (juce::String (c->seconds(), 1) + " S   " + juce::String (c->frames()) + " FRAMES   " + juce::String (nsl) + " PADS",
                         1026, 204, 240, 20, juce::Justification::left);
         }
         /* slices: 16 thumbnails, the playing one lit */
@@ -516,42 +527,47 @@ public:
             if (changed) { items = n; list.updateContent(); list.repaint(); }
         }
         autoB.setOn (ctx.core.clips().autoImport.load());
+        pickB.setOn (picking);
+        pickB.setButtonText (picking ? "PICK MANY: CLICK CLIPS" : "PICK MANY");
+        toPadsB.setButtonText (picks.isEmpty() ? "PICKS TO PADS" : juce::String (picks.size()) + " TO PADS 1-" + juce::String (picks.size()));
+        toPadsB.setEnabled (! picks.isEmpty());
         ffB.setEnabled (! ctx.core.clips().ffmpegBusy());
         auto c = ctx.core.clip();
         auto vs = ctx.core.stateCopy();
-        nsl = c ? vs.nslices : 0;
+        nsl = vs.nslices;
         slices.set (vs.chop);
         mode.set (vs.cl_mode);
         over.set (vs.cl_over);
         speed.set (vs.cl_speed);
         opac.set (vs.cl_opacity);
         revB.setOn (vs.cl_rev != 0);
-        int sig = nsl * 100000 + (nsl > 0 ? vs.st[nsl - 1] : 0);
-        if (c.get() != thumbsFor.get() || sig != thumbSig)
+        bool padsChanged = false;
+        for (int p = 0; p < NUM_PADS; p++) { padsChanged |= padBank[p] != vs.pclip[p]; padBank[p] = vs.pclip[p]; }
+        if (padsChanged) list.repaint();
+        int sig = nsl;
+        for (int p = 0; p < NUM_PADS; p++) sig = sig * 31 + vs.pclip[p] * 7 + vs.st[p];
+        if (c.get() != thumbsFor.get() || sig != thumbSig || padsChanged)
         {
             thumbsFor = c;
             thumbSig = sig;
             thumbs.clear();
-            if (c)
+            std::vector<uint32_t> px;
+            int w, h;
+            for (int k = 0; k < NUM_PADS; k++)   /* every pad: its own clip at its start */
             {
-                std::vector<uint32_t> px;
-                int w, h;
-                for (int k = 0; k < nsl; k++)
+                juce::Image img;
+                auto pc = vs.pclip[k] >= 0 ? ctx.core.bankClip (vs.pclip[k]) : nullptr;
+                if (pc && pc->decode (vs.st[k], px, w, h))
                 {
-                    int s = vs.st[k];
-                    juce::Image img;
-                    if (c->decode (s, px, w, h))
-                    {
-                        juce::Image full (juce::Image::ARGB, w, h, false);
-                        juce::Image::BitmapData bd (full, juce::Image::BitmapData::writeOnly);
-                        for (int y = 0; y < h; y++) memcpy (bd.getLinePointer (y), px.data() + (size_t) y * w, (size_t) w * 4);
-                        img = full.rescaled (96, 60, juce::Graphics::mediumResamplingQuality);
-                    }
-                    thumbs.add (img);
+                    juce::Image full (juce::Image::ARGB, w, h, false);
+                    juce::Image::BitmapData bd (full, juce::Image::BitmapData::writeOnly);
+                    for (int y = 0; y < h; y++) memcpy (bd.getLinePointer (y), px.data() + (size_t) y * w, (size_t) w * 4);
+                    img = full.rescaled (96, 60, juce::Graphics::mediumResamplingQuality);
                 }
+                thumbs.add (img);
             }
         }
-        playing = c ? ctx.core.clipSlice() : -1;
+        playing = ctx.core.clipSlice();
         repaint (500, 340, 520, 300);
         repaint (1024, 140, 244, 100);
     }
@@ -563,6 +579,12 @@ private:
     std::shared_ptr<const ClipData> thumbsFor;
     juce::Array<juce::Image> thumbs;
     int tick = 0, playing = -1, nsl = 0, thumbSig = -1;
+    int padBank[NUM_PADS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    bool picking = false;
+    juce::Array<juce::File> picks;
+    Btn pickB { "PICK MANY", [this] { picking = ! picking; if (! picking) picks.clear(); list.repaint(); } },
+        toPadsB { "PICKS TO PADS", [this] { sendPicks(); } },
+        clearPickB { "CLEAR", [this] { picks.clear(); list.repaint(); } };
     Seg mode { { "ONE SHOT", "LOOP", "GATE" }, {} }, over { { "OFF", "MIX", "ADD", "SCREEN", "KEY" }, {} };
     Row speed { "SPEED", 0.25, 4, 0.01, [this] (double v) { ctx.core.clipSetting ("cl_speed", juce::String (v, 3)); }, [] (double v) { return juce::String (v, 2) + "X"; } },
         opac { "OPACITY", 0, 1, 0.01, [this] (double v) { ctx.core.clipSetting ("cl_opacity", juce::String (v, 3)); }, [] (double v) { return juce::String (juce::roundToInt (v * 100)) + " %"; } };
@@ -599,21 +621,53 @@ private:
         if (row < 0 || row >= (int) items.size()) return;
         auto& it = items[(size_t) row];
         bool cur = it.imported && ctx.core.clipDir() == ClipLibrary::cacheFor (it.file);
+        if (picking && sel) sel = false;
         if (sel) { g.setColour (col::panel2.brighter (0.2f)); g.fillRoundedRectangle (2, 2, (float) w - 4, (float) h - 4, 6); }
         if (cur) { g.setGradientFill (neon ({ 0, 0, (float) w, (float) h })); g.fillRoundedRectangle (2, 2, 6, (float) h - 4, 3); }
-        g.setColour (col::ink);
+        auto d = ClipLibrary::cacheFor (it.file);
+        int pk = picks.indexOf (d);
+        juce::String pre;
+        if (pk >= 0) pre = "#" + juce::String (pk + 1) + " > PAD " + juce::String (pk + 1) + "   ";
+        else
+        {
+            juce::String on;
+            for (int b = 0; b < NSLICE; b++)
+                if (it.imported && ctx.core.bankDir (b) == d)
+                    for (int p = 0; p < NUM_PADS; p++) if (padBank[p] == b) on << (on.isEmpty() ? "" : ",") << (p + 1);
+            if (on.isNotEmpty()) pre = "[PAD " + on + "]  ";
+        }
+        g.setColour (pk >= 0 ? col::gold : col::ink);
         g.setFont (bebas (21));
-        g.drawText (it.name.toUpperCase(), 16, 0, w - 150, h, juce::Justification::centredLeft);
+        g.drawText (pre + it.name.toUpperCase(), 16, 0, w - 150, h, juce::Justification::centredLeft);
         juce::String st = it.importing ? "IMPORTING" : it.imported ? "READY" : it.failed ? "FAILED" : "NEW";
         g.setColour (it.imported ? col::green : it.failed ? col::red : col::cyan);
         g.setFont (bebas (17));
         g.drawText (st, w - 130, 0, 120, h, juce::Justification::centredRight);
     }
-    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { use (row); }
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { if (! picking) use (row); }
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override
+    {
+        if (! picking || row < 0 || row >= (int) items.size()) return;
+        auto& it = items[(size_t) row];
+        if (! it.imported) { ctx.core.clips().import (it.file); return; }
+        auto d = ClipLibrary::cacheFor (it.file);
+        if (picks.contains (d)) picks.removeFirstMatchingValue (d);
+        else if (picks.size() < NUM_PADS) picks.add (d);
+        list.repaint();
+    }
+    void sendPicks()
+    {
+        if (picks.isEmpty()) return;
+        ctx.core.picksToPads (picks, 0);
+        picks.clear();
+        picking = false;
+        list.repaint();
+    }
 };
 
 /* ================================================================== PADS */
-class PadsTab : public Tab
+class PadsTab : public Tab, public juce::DragAndDropContainer, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget,
+                private juce::ListBoxModel
 {
 public:
     explicit PadsTab (Ctx& c) : Tab (c), view (c.core)
@@ -621,42 +675,92 @@ public:
         addAndMakeVisible (view);
         mode.onChange = [this] (int i) { ctx.core.setPadMode (i); };
         addAndMakeVisible (mode);
-        for (auto* b : { &learnB, &clearB }) addAndMakeVisible (b);
+        for (auto* b : { &learnB, &clearB, &stM, &stP, &enM, &enP, &playB, &clearPadB }) addAndMakeVisible (b);
+        list.setModel (this);
+        list.setRowHeight (30);
+        list.setMultipleSelectionEnabled (false);
+        addAndMakeVisible (list);
+        addAndMakeVisible (clipBox);
+        addAndMakeVisible (stRow);
+        addAndMakeVisible (enRow);
+        for (auto* fb : { &fx1, &fx2 })
+        {
+            fb->addItem ("NO EFFECT", 1);
+            for (int k = 0; k < NPFX; k++) fb->addItem (PFX_NAMES[k], k + 2);
+            addAndMakeVisible (fb);
+        }
+        fx1.onChange = [this] { if (! loadingEd) ctx.core.setPadFx (edPad, 0, fx1.getSelectedId() - 2); };
+        fx2.onChange = [this] { if (! loadingEd) ctx.core.setPadFx (edPad, 1, fx2.getSelectedId() - 2); };
+        clipBox.onChange = [this] {
+            if (loadingEd) return;
+            int id = clipBox.getSelectedId();
+            if (id == 1) ctx.core.setPadClip (edPad, {});
+            else if (id >= 2 && id - 2 < boxDirs.size()) putClip (edPad, boxDirs[id - 2]);
+        };
+        items = ctx.core.clips().list();
     }
     void resized() override
     {
-        mode.setBounds (660, 8, 608, 48);
-        learnB.setBounds (660, 66, 300, 48);
-        clearB.setBounds (968, 66, 300, 48);
-        view.setBounds (660, 284, 560, 350);
+        mode.setBounds (660, 8, 608, 44);
+        learnB.setBounds (660, 58, 300, 40);
+        clearB.setBounds (968, 58, 300, 40);
+        list.setBounds (660, 156, 608, 196);
+        clipBox.setBounds (660, 392, 380, 32);
+        stRow.setBounds (660, 430, 284, 32); stM.setBounds (948, 430, 44, 32); stP.setBounds (996, 430, 44, 32);
+        enRow.setBounds (660, 468, 284, 32); enM.setBounds (948, 468, 44, 32); enP.setBounds (996, 468, 44, 32);
+        fx1.setBounds (754, 506, 141, 32); fx2.setBounds (899, 506, 141, 32);
+        playB.setBounds (660, 546, 186, 38); clearPadB.setBounds (854, 546, 186, 38);
+        view.setBounds (1048, 392, 220, 138);
     }
     juce::Rectangle<int> tile (int i) const   // pad 1 bottom left, like the MPC
     {
         int c = i % 4, r = 3 - i / 4;
         return { 12 + c * 158, 8 + r * 158, 150, 150 };
     }
+    int padAt (juce::Point<int> p) const
+    {
+        for (int i = 0; i < NUM_PADS; i++) if (tile (i).contains (p)) return i;
+        return -1;
+    }
     void paint (juce::Graphics& g) override
     {
         int lp = ctx.core.learning();
         int m = ctx.core.getPadMode();
-        auto c = ctx.core.clip();
-        int nslices = c ? ctx.core.numSlices() : 0;
+        auto vs = ctx.core.stateCopy();
         for (int i = 0; i < NUM_PADS; i++)
         {
             auto r = tile (i).toFloat();
             float fl = ctx.core.padFlash (i);
             g.setColour (col::panel2);
             g.fillRoundedRectangle (r, 12);
-            if (fl > 0) { g.setGradientFill (neon (r)); g.setOpacity (fl); g.fillRoundedRectangle (r, 12); g.setOpacity (1); }
-            g.setColour (lp == i ? col::gold : col::line.brighter (0.2f));
-            g.drawRoundedRectangle (r.reduced (1), 12, lp == i ? 4.0f : 1.5f);
+            bool clipPad = (m == PM_CLIP || m == PM_SEQ) && vs.pclip[i] >= 0;
+            if (clipPad && thumb[i].isValid())
+            {
+                g.saveState();
+                juce::Path clip;
+                clip.addRoundedRectangle (r.reduced (2), 11);
+                g.reduceClipRegion (clip);
+                g.setOpacity (0.75f);
+                g.drawImage (thumb[i], r.reduced (2), juce::RectanglePlacement::fillDestination);
+                g.restoreState();
+                g.setColour (juce::Colours::black.withAlpha (0.45f));
+                g.fillRoundedRectangle (r.withTop (r.getBottom() - 56).reduced (2, 2), 10);
+            }
+            if (fl > 0) { g.setGradientFill (neon (r)); g.setOpacity (fl * 0.8f); g.fillRoundedRectangle (r, 12); g.setOpacity (1); }
+            bool hot = dropPad == i;
+            g.setColour (hot ? col::green : lp == i ? col::gold : i == edPad ? col::cyan : col::line.brighter (0.2f));
+            g.drawRoundedRectangle (r.reduced (1), 12, hot ? 5.0f : lp == i || i == edPad ? 3.5f : 1.5f);
             g.setColour (juce::Colours::white);
             g.setFont (bebas (34));
             g.drawText (juce::String (i + 1), r.reduced (12, 6).toNearestInt(), juce::Justification::topLeft);
-            juce::String what;
+            juce::String what, fxs;
             if (m == PM_FX) what = FX_NAMES[i];
-            else if (m == PM_CLIP) what = i < nslices ? "SLICE " + juce::String (i + 1) : juce::String (c ? "-" : "NO CLIP");
-            else if (m == PM_SEQ) what = c ? "NEXT SLICE" : "NO CLIP";
+            else if (m == PM_CLIP || m == PM_SEQ)
+            {
+                auto pc = vs.pclip[i] >= 0 ? ctx.core.bankClip (vs.pclip[i]) : nullptr;
+                what = pc ? pc->name.toUpperCase() : juce::String ("DROP A CLIP");
+                for (int k = 0; k < 2; k++) if (vs.pfx[i][k] >= 0) fxs << (fxs.isEmpty() ? "+ " : " + ") << PFX_NAMES[vs.pfx[i][k]];
+            }
             else
             {
                 int k = 0;
@@ -664,44 +768,260 @@ public:
                 for (auto& e : ctx.core.presets())
                     if (e.category() == cat) { if (k++ == i) { what = e.name(); break; } }
             }
-            g.setColour (col::ink);
+            g.setColour (clipPad || m != PM_CLIP ? col::ink : col::dim);
             g.setFont (bebas (19));
-            g.drawFittedText (lp == i ? "HIT IT NOW" : what, r.reduced (10, 46).toNearestInt(), juce::Justification::centred, 2);
-            g.setColour (col::dim);
-            g.setFont (bebas (15));
-            g.drawText (ctx.core.padLabel (i), r.reduced (10, 8).toNearestInt(), juce::Justification::bottomLeft);
+            auto tr = clipPad ? r.withTop (r.getBottom() - 58).reduced (8, 2) : r.reduced (10, 46);
+            g.drawFittedText (lp == i ? "HIT IT NOW" : hot ? "DROP HERE" : what, tr.withTrimmedBottom (clipPad && fxs.isNotEmpty() ? 18 : 0).toNearestInt(),
+                              juce::Justification::centred, 2);
+            if (fxs.isNotEmpty())
+            {
+                g.setColour (col::gold);
+                g.setFont (bebas (14));
+                g.drawFittedText (fxs, tr.withTop (tr.getBottom() - 18).toNearestInt(), juce::Justification::centred, 1);
+            }
+            if (! clipPad)
+            {
+                g.setColour (col::dim);
+                g.setFont (bebas (15));
+                g.drawText (ctx.core.padLabel (i), r.reduced (10, 8).toNearestInt(), juce::Justification::bottomLeft);
+            }
         }
         g.setColour (col::ink);
-        g.setFont (bebas (24));
-        g.drawFittedText (ctx.core.padStatus(), 660, 124, 608, 60, juce::Justification::topLeft, 2);
+        g.setFont (bebas (20));
+        g.drawFittedText (ctx.core.padStatus(), 660, 104, 608, 22, juce::Justification::left, 1);
+        g.setColour (col::cyan);
+        g.setFont (bebas (18));
+        g.drawText ("YOUR CLIPS: DRAG ONE ONTO A PAD (OR DROP VIDEOS FROM YOUR PC STRAIGHT ONTO A PAD)", 660, 132, 608, 22, juce::Justification::left);
+        g.drawText ("PAD " + juce::String (edPad + 1) + " (CLICK A PAD TO EDIT IT)", 660, 366, 380, 24, juce::Justification::left);
         g.setColour (col::dim);
-        g.setFont (sans (14));
-        g.drawFittedText ("MIDI TO JF VIZ: NOTES 36-51 (C1-D#2) = PADS 1-16 ON ANY CHANNEL, OR LEARN YOUR CONTROLLER. FX 15 = FREEZE, 16 = BLACKOUT (ON/OFF).\n"
-                          "MPC 2: LOAD \"JF VIZ PADS\" AS A PLUG-IN PROGRAM ON THE TRACK WITH YOUR PADS - IT PASSES THEM TO JF VIZ. CLICKING A PAD WORKS TOO.\n"
-                          "LEARN: HIT PAD 1, 2, 3 ... ONE AFTER THE OTHER. IN LEARN, CLICK A PAD TO LEARN ONLY THAT ONE.",
-                          660, 186, 608, 84, juce::Justification::topLeft, 5);
+        g.setFont (bebas (17));
+        g.drawText ("FX ON HIT", 660, 506, 92, 32, juce::Justification::left);
+        g.setFont (sans (12));
+        g.drawFittedText ("MIDI: NOTES 36-51 = PADS 1-16 (ANY CHANNEL) OR LEARN. MPC 2: LOAD \"JF VIZ PADS\" ON THE PAD TRACK. "
+                          "DROPPING A CLIP SWITCHES THE PADS TO CLIPS. -1/+1 = ONE FRAME.",
+                          1048, 536, 220, 100, juce::Justification::topLeft, 7);
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
-        for (int i = 0; i < NUM_PADS; i++)
-            if (tile (i).contains (e.getPosition())) { down = i; ctx.core.padFromUi (i, 1.0f); repaint(); return; }
+        int i = padAt (e.getPosition());
+        if (i < 0) return;
+        down = i; edPad = i; edSig = -1;
+        ctx.core.padFromUi (i, 1.0f);
+        repaint();
     }
     void mouseUp (const juce::MouseEvent&) override { if (down >= 0) ctx.core.padFromUi (down, 0.0f); down = -1; }
-    int down = -1;
+
+    /* drag from the clip list */
+    bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("clip:"); }
+    void itemDragMove (const SourceDetails& d) override { setDrop (padAt (d.localPosition)); }
+    void itemDragExit (const SourceDetails&) override { setDrop (-1); }
+    void itemDropped (const SourceDetails& d) override
+    {
+        setDrop (-1);
+        int p = padAt (d.localPosition);
+        if (p >= 0) putClip (p, juce::File (d.description.toString().fromFirstOccurrenceOf ("clip:", false, false)));
+    }
+    /* drop videos from Explorer / Finder: one per pad, starting at the pad under the mouse */
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        for (auto& f : files) if (isVideoFile (juce::File (f))) return true;
+        return false;
+    }
+    void fileDragMove (const juce::StringArray&, int x, int y) override { setDrop (padAt ({ x, y })); }
+    void fileDragExit (const juce::StringArray&) override { setDrop (-1); }
+    void filesDropped (const juce::StringArray& files, int x, int y) override
+    {
+        setDrop (-1);
+        int p = padAt ({ x, y });
+        if (p < 0) p = edPad;
+        for (auto& fn : files)
+        {
+            juce::File f (fn);
+            if (! isVideoFile (f)) continue;
+            auto dir = ClipLibrary::cacheFor (f);
+            if (ClipData::open (dir)) putClip (p, dir);
+            else { ctx.core.clips().import (f); waiting.push_back ({ p, f }); }
+            p = (p + 1) % NUM_PADS;
+        }
+        edSig = -1;
+        repaint();
+    }
+
     void refresh() override
     {
         mode.set (ctx.core.getPadMode());
         learnB.setOn (ctx.core.learning() >= 0);
         learnB.setButtonText (ctx.core.learning() >= 0 ? "STOP LEARN" : "LEARN 1-16");
+        if (++tick % 10 == 0)
+        {
+            auto n = ctx.core.clips().list();
+            bool changed = n.size() != items.size();
+            for (size_t i = 0; ! changed && i < n.size(); i++)
+                changed = n[i].file != items[i].file || n[i].imported != items[i].imported || n[i].importing != items[i].importing;
+            if (changed) { items = n; list.updateContent(); list.repaint(); }
+            /* videos dropped before they were imported: on the pad as soon as they are ready */
+            for (auto it = waiting.begin(); it != waiting.end();)
+            {
+                bool done = false, failed = false;
+                for (auto& li : items)
+                    if (li.file == it->second) { done = li.imported; failed = li.failed; }
+                if (done) putClip (it->first, ClipLibrary::cacheFor (it->second));
+                if (done || failed) it = waiting.erase (it); else ++it;
+            }
+        }
+        auto vs = ctx.core.stateCopy();
+        for (int p = 0; p < NUM_PADS; p++)   /* tile pictures: the pad's clip at its start */
+        {
+            auto pc = vs.pclip[p] >= 0 ? ctx.core.bankClip (vs.pclip[p]) : nullptr;
+            if (pc.get() == thumbFor[p] && vs.st[p] == thumbAt[p]) continue;
+            thumbFor[p] = pc.get(); thumbAt[p] = vs.st[p];
+            thumb[p] = {};
+            std::vector<uint32_t> px;
+            int w, h;
+            if (pc && pc->decode (vs.st[p], px, w, h))
+            {
+                juce::Image full (juce::Image::ARGB, w, h, false);
+                juce::Image::BitmapData bd (full, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < h; y++) memcpy (bd.getLinePointer (y), px.data() + (size_t) y * w, (size_t) w * 4);
+                thumb[p] = full.rescaled (150, 94, juce::Graphics::mediumResamplingQuality);
+            }
+        }
         repaint (0, 0, 652, TH);
-        repaint (660, 120, 608, 70);
+        repaint (660, 100, 608, 30);
+        refreshEditor (vs);
     }
     void syncViews() override { view.sync(); }
 private:
     VizView view;
-    Seg mode { { "CLIP SLICES", "SCENE SEQ", "PRESETS", "FX" }, {} };
+    juce::ListBox list;
+    std::vector<ClipLibrary::Item> items;
+    std::vector<std::pair<int, juce::File>> waiting;
+    juce::Image thumb[NUM_PADS];
+    const void* thumbFor[NUM_PADS] = {};
+    int thumbAt[NUM_PADS] = {};
+    int down = -1, tick = 0, dropPad = -1;
+    Seg mode { { "CLIPS", "SCENE SEQ", "PRESETS", "FX" }, {} };
     Btn learnB { "LEARN 1-16", [this] { if (ctx.core.learning() >= 0) ctx.core.stopLearn(); else ctx.core.startLearn(); } },
         clearB { "CLEAR MAP", [this] { ctx.core.clearMap(); } };
+    int edPad = 0, edSig = -1, edTick = 0, edFrames = -1;
+    bool loadingEd = false, boxInit = false;
+    juce::ComboBox clipBox, fx1, fx2;
+    juce::Array<juce::File> boxDirs;
+
+    void setDrop (int p) { if (p != dropPad) { dropPad = p; repaint (0, 0, 652, TH); } }
+    void putClip (int pad, const juce::File& dir)
+    {
+        ctx.core.setPadClip (pad, dir);
+        int m = ctx.core.getPadMode();
+        if (m != PM_CLIP && m != PM_SEQ) ctx.core.setPadMode (PM_CLIP);   /* so the pad fires its clip */
+        edPad = pad; edSig = -1;
+    }
+    /* the clip list: a drag source */
+    int getNumRows() override { return (int) items.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool sel) override
+    {
+        if (row < 0 || row >= (int) items.size()) return;
+        auto& it = items[(size_t) row];
+        if (sel) { g.setColour (col::panel2.brighter (0.2f)); g.fillRoundedRectangle (2, 2, (float) w - 4, (float) h - 4, 6); }
+        g.setColour (it.imported ? col::ink : col::dim);
+        g.setFont (bebas (19));
+        g.drawText ((it.imported ? juce::String ("::  ") : juce::String ("    ")) + it.name.toUpperCase(), 10, 0, w - 130, h, juce::Justification::centredLeft);
+        juce::String st = it.importing ? "IMPORTING" : it.imported ? "DRAG ME" : it.failed ? "FAILED" : "NEW";
+        g.setColour (it.imported ? col::green : it.failed ? col::red : col::cyan);
+        g.setFont (bebas (15));
+        g.drawText (st, w - 120, 0, 110, h, juce::Justification::centredRight);
+    }
+    juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override
+    {
+        if (rows.isEmpty()) return {};
+        int r = rows[0];
+        if (r < 0 || r >= (int) items.size()) return {};
+        if (! items[(size_t) r].imported) { ctx.core.clips().import (items[(size_t) r].file); return {}; }
+        return "clip:" + ClipLibrary::cacheFor (items[(size_t) r].file).getFullPathName();
+    }
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override   /* double-click: onto the pad being edited */
+    {
+        if (row < 0 || row >= (int) items.size()) return;
+        auto& it = items[(size_t) row];
+        if (! it.imported) { ctx.core.clips().import (it.file); return; }
+        putClip (edPad, ClipLibrary::cacheFor (it.file));
+    }
+
+    void refreshEditor (const vstate_t& vs)
+    {
+        int b = vs.pclip[edPad];
+        auto pc = b >= 0 ? ctx.core.bankClip (b) : nullptr;
+        int n = pc ? pc->frames() : 0;
+        if (++edTick % 15 == 0 || ! boxInit)
+        {
+            juce::Array<juce::File> dirs;
+            juce::StringArray names;
+            for (auto& it : items)
+                if (it.imported) { dirs.add (ClipLibrary::cacheFor (it.file)); names.add (it.name.toUpperCase()); }
+            for (int k = 0; k < NSLICE; k++)   /* clips on pads that are not in the folder list */
+                if (ctx.core.bankDir (k) != juce::File() && ! dirs.contains (ctx.core.bankDir (k)))
+                    if (auto bc = ctx.core.bankClip (k)) { dirs.add (ctx.core.bankDir (k)); names.add (bc->name.toUpperCase()); }
+            if (dirs != boxDirs || ! boxInit)
+            {
+                boxInit = true;
+                boxDirs = dirs;
+                loadingEd = true;
+                clipBox.clear (juce::dontSendNotification);
+                clipBox.addItem ("NO CLIP ON THIS PAD", 1);
+                for (int k = 0; k < names.size(); k++) clipBox.addItem (names[k], k + 2);
+                loadingEd = false;
+                edSig = -1;
+            }
+        }
+        int sig = b * 1000003 + vs.st[edPad] * 7919 + vs.en[edPad] + n * 31 + edPad * 977 + vs.pfx[edPad][0] * 13 + vs.pfx[edPad][1] * 17;
+        if (sig == edSig) return;
+        edSig = sig;
+        loadingEd = true;
+        int id = 1;
+        if (b >= 0) { int k = boxDirs.indexOf (ctx.core.bankDir (b)); if (k >= 0) id = k + 2; }
+        clipBox.setSelectedId (id, juce::dontSendNotification);
+        fx1.setSelectedId (vs.pfx[edPad][0] + 2, juce::dontSendNotification);
+        fx2.setSelectedId (vs.pfx[edPad][1] + 2, juce::dontSendNotification);
+        if (n != edFrames)
+        {
+            edFrames = n;
+            stRow.s.setRange (0, juce::jmax (1, n - 1), 1);
+            enRow.s.setRange (1, juce::jmax (2, n), 1);
+        }
+        stRow.set (vs.st[edPad]);
+        enRow.set (vs.en[edPad]);
+        for (auto* c : { (juce::Component*) &stRow, (juce::Component*) &enRow, (juce::Component*) &stM, (juce::Component*) &stP,
+                         (juce::Component*) &enM, (juce::Component*) &enP, (juce::Component*) &clearPadB })
+            c->setEnabled (n > 0);
+        loadingEd = false;
+        repaint (660, 360, 380, 30);
+    }
+    void moveRange (int dSt, int dEn)
+    {
+        auto vs = ctx.core.stateCopy();
+        if (vs.pclip[edPad] < 0) return;
+        ctx.core.setPadRange (edPad, vs.st[edPad] + dSt, vs.en[edPad] + dEn);
+    }
+    static juce::String secs (double f) { return juce::String (f / CLIP_FPS, 2) + " S"; }
+    Row stRow { "START", 0, 1, 1, [this] (double v) {
+                    if (loadingEd) return;
+                    auto vs = ctx.core.stateCopy();
+                    ctx.core.setPadRange (edPad, (int) v, juce::jmax ((int) v + 1, vs.en[edPad]));
+                }, [] (double v) { return secs (v); } },
+        enRow { "END", 1, 2, 1, [this] (double v) {
+                    if (loadingEd) return;
+                    auto vs = ctx.core.stateCopy();
+                    ctx.core.setPadRange (edPad, juce::jmin (vs.st[edPad], (int) v - 1), (int) v);
+                }, [] (double v) { return secs (v); } };
+    Btn stM { "-1", [this] { moveRange (-1, 0); } }, stP { "+1", [this] { moveRange (1, 0); } },
+        enM { "-1", [this] { moveRange (0, -1); } }, enP { "+1", [this] { moveRange (0, 1); } },
+        playB { "PLAY THIS PAD", [this] {
+            ctx.core.padFromUi (edPad, 1.0f);
+            juce::Component::SafePointer<PadsTab> sp (this);
+            int p = edPad;
+            juce::Timer::callAfterDelay (250, [sp, p] { if (sp) sp->ctx.core.padFromUi (p, 0.0f); });
+        } },
+        clearPadB { "CLEAR PAD", [this] { ctx.core.setPadClip (edPad, {}); ctx.core.setPadFx (edPad, 0, -1); ctx.core.setPadFx (edPad, 1, -1); edSig = -1; } };
 };
 
 /* ================================================================== REC */

@@ -17,8 +17,9 @@ static const std::vector<std::string>& presetNames()
 juce::AudioProcessorValueTreeState::ParameterLayout JFVizProcessor::layout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout l;
-    for (int i = 0; i < jv::NUM_MACROS; i++)
+    for (int h = 0; h < jv::NUM_MACROS; h++)   /* host order: Q-Links 1-8 macros, 9-16 effects, then the rest */
     {
+        const int i = jv::HOST_ORDER[h];
         auto attr = juce::AudioParameterFloatAttributes();
         if (i == jv::M_PRESET)
             attr = attr.withStringFromValueFunction ([] (float v, int) {
@@ -26,7 +27,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout JFVizProcessor::layout()
                 return juce::String (n[(size_t) juce::jlimit (0, (int) n.size() - 1, (int) std::lround (v * (float) (n.size() - 1)))]);
             });
         else
-            attr = attr.withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v * 100)) + " %"; });
+            attr = attr.withStringFromValueFunction ([i] (float v, int) { return juce::String::fromUTF8 (jv::macroText (i, v).c_str()); });
         l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { jv::MACRO_IDS[i], 1 }, jv::MACRO_NAMES[i],
                                                             juce::NormalisableRange<float> (0.0f, 1.0f), jv::macroDefault (i), attr));
     }

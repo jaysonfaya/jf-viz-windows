@@ -280,6 +280,18 @@ void Core::triggerPad (int pad, float vel)
     }
     eng.pad (pad, vel);
     logEvent ("pad", [&] (juce::DynamicObject& o) { o.setProperty ("pad", pad); o.setProperty ("vel", vel); });
+    if (int w = eng.state().want_preset)   /* the pad's own FX link was NEXT/PREV/RANDOM PRESET */
+    {
+        eng.state().want_preset = 0;
+        int n = (int) list.size();
+        if (n > 1)
+        {
+            int i = curIndex.load();
+            if (w == 2) { int j; do j = 1 + juce::Random::getSystemRandom().nextInt (n - 1); while (j == i && n > 2); i = j; }
+            else i = ((i + w) % n + n) % n;
+            loadIndex (i);
+        }
+    }
 }
 
 void Core::setPadMode (int m)
@@ -495,8 +507,117 @@ void Core::setClip (const juce::File& dir)
     std::lock_guard<std::mutex> g (engMx);
     eng.setClip (c);
     curClip = c ? dir : juce::File();
+    for (auto& d : bankDirs) d = juce::File();
+    bankDirs[0] = curClip;
     auto path = curClip.getFullPathName();
     logEvent ("clip", [&] (juce::DynamicObject& o) { o.setProperty ("dir", path); });
+}
+
+int Core::bankFor (const juce::File& dir, std::shared_ptr<ClipData>* opened)
+{
+    for (int b = 0; b < NSLICE; b++) if (bankDirs[b] == dir && eng.bank (b)) return b;
+    auto c = ClipData::open (dir);
+    if (! c || c->frames() <= 0) return -1;
+    auto& v = eng.state();
+    int slot = -1;
+    for (int b = 0; b < NSLICE && slot < 0; b++) if (! eng.bank (b)) slot = b;
+    for (int b = 0; b < NSLICE && slot < 0; b++)   /* full: a bank no pad uses any more */
+    {
+        bool used = false;
+        for (int p = 0; p < NSLICE; p++) used |= v.pclip[p] == b;
+        if (! used) slot = b;
+    }
+    if (slot < 0) return -1;
+    eng.setBank (slot, c);
+    bankDirs[slot] = dir;
+    auto path = dir.getFullPathName();
+    logEvent ("bank", [&] (juce::DynamicObject& o) { o.setProperty ("b", slot); o.setProperty ("dir", path); });
+    if (opened) *opened = c;
+    return slot;
+}
+
+void Core::logPads()
+{
+    char b[1024];
+    vs_pads_text (&eng.state(), b, (int) sizeof b);
+    auto txt = juce::String (b);
+    logEvent ("vs", [&] (juce::DynamicObject& o) { o.setProperty ("k", "pads"); o.setProperty ("v", txt); });
+}
+
+void Core::picksToPads (const juce::Array<juce::File>& dirs, int firstPad)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    int put = 0;
+    for (auto& d : dirs)
+    {
+        int b = bankFor (d, nullptr);
+        if (b < 0) continue;
+        int pad = (firstPad + put++) % NSLICE;
+        eng.assign (pad, b, 0, eng.state().bank_n[b]);
+    }
+    if (put)
+    {
+        curClip = eng.clip() ? bankDirs[juce::jmax (0, eng.state().pclip[0])] : juce::File();
+        logPads();
+    }
+}
+
+void Core::setPadClip (int pad, const juce::File& dir)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    if (dir == juce::File()) eng.assign (pad, -1, 0, 0);
+    else
+    {
+        int b = bankFor (dir, nullptr);
+        if (b < 0) return;
+        eng.assign (pad, b, 0, eng.state().bank_n[b]);
+    }
+    logPads();
+}
+
+void Core::setPadRange (int pad, int st, int en)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    auto& v = eng.state();
+    if (pad < 0 || pad >= NSLICE || v.pclip[pad] < 0) return;
+    eng.assign (pad, v.pclip[pad], st, en);
+    logPads();
+}
+
+void Core::setPadFx (int pad, int slot, int fx)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    if (pad < 0 || pad >= NSLICE || slot < 0 || slot > 1) return;
+    eng.state().pfx[pad][slot] = fx >= 0 && fx < NPFX ? fx : -1;
+    char b[512];
+    vs_pfx_text (&eng.state(), b, (int) sizeof b);
+    auto txt = juce::String (b);
+    logEvent ("vs", [&] (juce::DynamicObject& o) { o.setProperty ("k", "pfx"); o.setProperty ("v", txt); });
+}
+
+std::shared_ptr<const ClipData> Core::bankClip (int b)
+{
+    std::lock_guard<std::mutex> g (engMx);
+    return eng.bank (b);
+}
+
+void Core::restoreBanks (const juce::var& banks, const vstate_t& from)
+{
+    eng.setClip (nullptr);
+    for (auto& d : bankDirs) d = juce::File();
+    if (auto* a = banks.getArray())
+        for (int b = 0; b < juce::jmin (NSLICE, a->size()); b++)
+        {
+            juce::File d (a->getReference (b).toString());
+            if (a->getReference (b).toString().isEmpty() || ! d.isDirectory()) continue;
+            auto c = ClipData::open (d);
+            if (! c) continue;
+            eng.setBank (b, c);
+            bankDirs[b] = d;
+        }
+    for (int p = 0; p < NSLICE; p++)
+        eng.assign (p, from.pclip[p] >= 0 && eng.bank (from.pclip[p]) ? from.pclip[p] : -1, from.st[p], from.en[p]);
+    curClip = eng.clip() ? bankDirs[juce::jmax (0, eng.state().pclip[0])] : juce::File();
 }
 
 juce::File Core::clipDir() const { return curClip; }
@@ -511,6 +632,7 @@ void Core::setChop (int mode)
 {
     std::lock_guard<std::mutex> g (engMx);
     eng.setChop (mode);
+    if (auto c = eng.clip()) for (int b = 0; b < NSLICE; b++) if (eng.bank (b) == c) curClip = bankDirs[b];
     logEvent ("vs", [&] (juce::DynamicObject& o) { o.setProperty ("k", "chop"); o.setProperty ("v", mode); });
 }
 
@@ -572,6 +694,7 @@ juce::var Core::startInfo()
     m->setProperty ("m", a);
     o->setProperty ("startMacros", juce::var (m));
     o->setProperty ("clip", curClip.getFullPathName());
+    { juce::Array<juce::var> bk; for (auto& d : bankDirs) bk.add (d.getFullPathName()); o->setProperty ("banks", bk); }
     o->setProperty ("padMode", padMode.load());
     return juce::var (o);
 }
@@ -603,6 +726,9 @@ juce::var Core::getState()
         o->setProperty ("presetIndex", curIndex.load());
         o->setProperty ("edited", edited.load());
         o->setProperty ("clip", curClip.getFullPathName());
+        juce::Array<juce::var> bk;
+        for (auto& d : bankDirs) bk.add (d.getFullPathName());
+        o->setProperty ("banks", bk);
     }
     {
         std::lock_guard<std::mutex> g (padMx);
@@ -632,7 +758,9 @@ void Core::setState (const juce::var& s)
             auto& e = eng.state();
             e.p = v.p; e.pad_mode = v.pad_mode; e.cl_mode = v.cl_mode; e.cl_over = v.cl_over; e.cl_rev = v.cl_rev;
             e.cl_hold = v.cl_hold; e.cl_speed = v.cl_speed; e.cl_opacity = v.cl_opacity; e.chop = v.chop;
+            memcpy (e.pfx, v.pfx, sizeof e.pfx);
             padMode = v.pad_mode;
+            if (s.hasProperty ("banks")) restoreBanks (s["banks"], v);
         }
         int idx = juce::jlimit (0, (int) list.size() - 1, (int) s.getProperty ("presetIndex", 0));
         curIndex = idx;
@@ -654,7 +782,10 @@ void Core::setState (const juce::var& s)
     quality = juce::jlimit (0, NUM_QUALITY - 1, (int) s.getProperty ("quality", (int) Q_AUTO));
     targetFps = (int) s.getProperty ("fps", 60) >= 60 ? 60 : 30;
     lib->autoImport = (bool) s.getProperty ("autoImport", true);
-    juce::File c (s["clip"].toString());
-    setClip (s["clip"].toString().isNotEmpty() && c.isDirectory() ? c : juce::File());
+    if (! s.hasProperty ("banks"))   /* a state from 1.3 or older: one clip on all pads */
+    {
+        juce::File c (s["clip"].toString());
+        setClip (s["clip"].toString().isNotEmpty() && c.isDirectory() ? c : juce::File());
+    }
 }
 } // namespace jv

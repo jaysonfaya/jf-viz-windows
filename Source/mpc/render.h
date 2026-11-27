@@ -56,6 +56,7 @@ void rn_reset(renderer_t *r);                      /* clear the canvas and parti
 void rn_frame(renderer_t *r, const preset_t *p, const perf_t *pf, const viz_in_t *in, const clipframe_t *clip,
               float dt, uint32_t *out, int stride);
 void rn_size(renderer_t *r, int *w, int *h);
+void rn_set_fast(renderer_t *r, int on);         /* live screen: lighter maths where the eye can't tell (exports stay full) */
 float rn_time(renderer_t *r);
 void rn_seed(renderer_t *r, uint32_t seed);
 void rn_set_logo(const uint8_t *alpha, int w, int h);   /* the JF logo mask, set once */
@@ -77,7 +78,7 @@ int preset_parse(preset_t *p, const char *text);           /* key=value text, re
 int preset_write(const preset_t *p, char *buf, int len);    /* full text */
 int preset_set_field(preset_t *p, const char *key, const char *val);   /* one field, e.g. "zoom" or "L2.size" */
 void preset_random(preset_t *p, uint32_t seed);
-/* desktop: field tables (type 0 float, 1 int, 2 enum) */
+/* field tables for a generic editor (JF VIZ Desktop): type 0 float, 1 int, 2 enum */
 int preset_field_count(int layer);
 const char *preset_field_info(int layer, int i, int *type, float *lo, float *hi, const char *const **names, int *nnames);
 float preset_get_num(const preset_t *p, const char *key);

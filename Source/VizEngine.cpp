@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 
@@ -34,7 +35,12 @@ extern "C" int clip_slices (const clip_t* c, int mode, int start[NSLICE], int en
         for (int i = 0; i < parts; i++) st.push_back ((int) ((int64_t) n * i / parts));
     }
     int m = std::min ((int) st.size(), NSLICE);
-    for (int i = 0; i < m; i++) { start[i] = st[(size_t) i]; end[i] = i + 1 < m ? st[(size_t) i + 1] : n; if (end[i] <= start[i]) end[i] = start[i] + 1; }
+    for (int i = 0; i < NSLICE; i++)   /* all 16 pads, like the MPC: fewer slices repeat (pad 5 = slice 1 with 4 slices) */
+    {
+        int k = i % m;
+        start[i] = st[(size_t) k]; end[i] = k + 1 < m ? st[(size_t) k + 1] : n;
+        if (end[i] <= start[i]) end[i] = start[i] + 1;
+    }
     return m;
 }
 
@@ -87,22 +93,52 @@ void Engine::setMacros (const float m[NUM_MACROS])
     vs.m_pal = (int) std::lround (c (M_PALETTE) * 12);
     vs.m_split = c (M_RGB);
     vs.m_mirror = (int) std::lround (c (M_MIRROR) * 3);
+    vs.q_strobe = c (M_STROBE); vs.q_zoom = c (M_ZOOM); vs.q_shake = c (M_SHAKE); vs.q_glitch = c (M_GLITCH);
+    vs.q_stutter = c (M_STUTTER); vs.q_echo = c (M_ECHO); vs.q_fade = c (M_FADE);
     sens = c (M_SENS);
 }
 
 void Engine::pad (int p, float vel) { vs_pad (&vs, p, vel); }
 
+static void bankName (char* out, size_t n, const jv::ClipData* c)
+{
+    snprintf (out, n, "%s", c ? c->name.substring (0, 60).toRawUTF8() : "");
+}
+
+void Engine::setBank (int b, std::shared_ptr<const ClipData> c)
+{
+    if (b < 0 || b >= NSLICE) return;
+    if (c && c->frames() <= 0) c = nullptr;
+    banks[b] = std::move (c);
+    char nm[64];
+    bankName (nm, sizeof nm, banks[b].get());
+    vs_bank (&vs, b, nm, banks[b] ? banks[b]->frames() : 0);
+    decoded = -1;
+}
+
+std::shared_ptr<const ClipData> Engine::clip() const
+{
+    if (vs.pclip[0] >= 0 && vs.pclip[0] < NSLICE && banks[vs.pclip[0]]) return banks[vs.pclip[0]];
+    for (auto& b : banks) if (b) return b;
+    return nullptr;
+}
+
 void Engine::setClip (std::shared_ptr<const ClipData> c)
 {
-    clipData = std::move (c);
+    vs_clear_pads (&vs);
+    for (auto& b : banks) b = nullptr;
     decoded = -1;
-    vs_set_clip (&vs, reinterpret_cast<clip_t*> (const_cast<ClipData*> (clipData.get())));
+    if (! c || c->frames() <= 0) return;
+    setBank (0, c);
+    vs_fill (&vs, 0, reinterpret_cast<clip_t*> (const_cast<ClipData*> (banks[0].get())));
 }
 
 void Engine::setChop (int mode)
 {
     vs.chop = mode & 3;
-    vs_set_clip (&vs, reinterpret_cast<clip_t*> (const_cast<ClipData*> (clipData.get())));
+    int b = vs.pclip[0] >= 0 && vs.pclip[0] < NSLICE && banks[vs.pclip[0]] ? vs.pclip[0] : -1;
+    for (int i = 0; b < 0 && i < NSLICE; i++) if (banks[i]) b = i;
+    if (b >= 0) vs_fill (&vs, b, reinterpret_cast<clip_t*> (const_cast<ClipData*> (banks[b].get())));
 }
 
 void Engine::frame (float dt, viz_in_t in)
@@ -117,10 +153,13 @@ void Engine::frame (float dt, viz_in_t in)
     lastPadHits = vs.pad_hits;
     in0 = in;
     clipframe_t cf {};
-    int fi = vs_frame (&vs);
-    if (clipData && fi >= 0)
+    int bk = -1;
+    int fi = vs_frame (&vs, &bk);
+    const ClipData* cd = fi >= 0 && bk >= 0 && bk < NSLICE ? banks[bk].get() : nullptr;
+    if (cd)
     {
-        if (fi != decoded && clipData->decode (fi, tmpPx, cw, ch))
+        if (cd != decodedPtr) decoded = -1;
+        if ((fi != decoded || bk != decodedBank) && cd->decode (fi, tmpPx, cw, ch))
         {
             clipRgb.resize ((size_t) (cw * ch * 3));
             for (size_t i = 0; i < tmpPx.size(); i++)
@@ -128,7 +167,7 @@ void Engine::frame (float dt, viz_in_t in)
                 uint32_t q = tmpPx[i];
                 clipRgb[i * 3] = (uint8_t) (q >> 16); clipRgb[i * 3 + 1] = (uint8_t) (q >> 8); clipRgb[i * 3 + 2] = (uint8_t) q;
             }
-            decoded = fi;
+            decoded = fi; decodedBank = bk; decodedPtr = cd;
         }
         if (decoded >= 0) { cf.rgb = clipRgb.data(); cf.w = cw; cf.h = ch; cf.alpha = 1; }
     }

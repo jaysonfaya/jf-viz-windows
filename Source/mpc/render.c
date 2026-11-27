@@ -1,16 +1,28 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /* JF VIZ (JJ DA PLUG): the visual engine, see render.h.
  * Canvas: 16-bit RGBx per pixel (smooth trails without banding). Coordinates: y in [-1, 1] (up), x in [-aspect, aspect].
  * Heavy passes (warp, full-screen layers, post) are split over worker threads by rows. */
 #include "render.h"
 #include <math.h>
 #include <stdlib.h>
-#include "compat.h"
-#include <stdlib.h>
 #include <string.h>
+#ifdef JV_DESKTOP   /* JF VIZ Desktop (Windows/macOS/Linux): compat.h has the threads, no MPC core pinning */
+#include "compat.h"
+#else
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <pthread.h>
+#endif
 
 #define PI 3.14159265f
 #define TAU 6.2831853f
-#define MAXTH 8
+#ifndef MAXTH
+#define MAXTH 4
+#endif
 #define NPART 2400
 #define NSTARS 420
 #define NBOLT 6
@@ -42,6 +54,7 @@ struct renderer {
     uint16_t *cur, *prev, *ovl;      /* 4 x u16 per pixel */
     int *meshx, *meshy, gx, gy;      /* mesh of source coords, 16.16 pixel units */
     uint8_t *vig;                    /* radial falloff 0..255 */
+    uint32_t *polar; int polar_w, polar_h;
     float t;
     uint32_t rng;
     part_t part[NPART];
@@ -57,6 +70,7 @@ struct renderer {
     struct { struct renderer *r; int idx; } targ[MAXTH];
     pthread_mutex_t mu; pthread_cond_t cv, done;
     int gen, pending, quit;
+    int fast;                        /* 1: live screen (smooth fields per 2x2 block, clip without bilinear); 0: export, full detail */
 };
 
 static const uint8_t *g_logo; static int g_logo_w, g_logo_h;
@@ -80,6 +94,14 @@ static inline float fatan2(float y, float x) {
     if (ay > ax) r = PI / 2 - r;
     if (x < 0) r = PI - r;
     return y < 0 ? -r : r;
+}
+static inline float flog(float x) {   /* natural log, ~1e-4 accurate, no libm call */
+    union { float f; uint32_t i; } u = { x };
+    float e = (float)((int)((u.i >> 23) & 255) - 127);
+    u.i = (u.i & 0x007fffff) | 0x3f800000;   /* mantissa in [1, 2) */
+    float m = u.f;
+    float l2 = e + (-1.7417939f + (2.8212026f + (-1.4699568f + (0.44717955f - 0.056570851f * m) * m) * m) * m);
+    return l2 * 0.69314718f;
 }
 static inline float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 static inline float fracf(float x) { return x - floorf(x); }
@@ -152,8 +174,8 @@ static void build_pal(pal_t *p, const layer_t *L, float hue_shift) {
     case CM_MONO: pal_stops(p, P_MONO, 2); break;
     default: pal_stops(p, P_TOON, 6); break;
     }
-    /* desktop fix: a named palette keeps its colours at the default hue (0.55, layer_default). Before, that default turned every
-     * named palette by 0.55 turns (gold came out blue, fire turquoise); now the hue only shifts it relative to the default. */
+    /* a named palette keeps its colours at the default hue (0.55, layer_default): before, that default turned every named
+     * palette by 0.55 turns (gold came out blue, fire turquoise); the hue now shifts it relative to the default */
     float sh = L->hue - 0.55f + hue_shift;
     if (fabsf(sh) > 1e-4f || L->sat != 1) pal_hue(p, sh, L->sat);
 }
@@ -164,6 +186,16 @@ static void run_job(renderer_t *r, int y0, int y1);
 static void *worker(void *arg) {
     renderer_t *r = *(renderer_t **)arg;
     int idx = ((int *)((renderer_t **)arg + 1))[0], seen = 0;
+#if defined(JV_DESKTOP)
+    /* the desktop host decides */
+#elif defined(__aarch64__)
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 8) {   /* Live III: big cores 5-6 (4 is the screen thread, 7 stays MPC's) */
+        cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(5 + idx % 2, &cs); sched_setaffinity(0, sizeof cs, &cs);
+    }
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#else
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 14);   /* Live 1: the beat comes first */
+#endif
     pthread_mutex_lock(&r->mu);
     while (!r->quit) {
         while (!r->quit && r->gen == seen) pthread_cond_wait(&r->cv, &r->mu);
@@ -256,7 +288,7 @@ void rn_destroy(renderer_t *r) {
     if (!r) return;
     pthread_mutex_lock(&r->mu); r->quit = 1; pthread_cond_broadcast(&r->cv); pthread_mutex_unlock(&r->mu);
     for (int i = 0; i < r->nth - 1; i++) pthread_join(r->th[i], NULL);
-    free(r->cur); free(r->prev); free(r->ovl); free(r->meshx); free(r->meshy); free(r->vig);
+    free(r->cur); free(r->prev); free(r->ovl); free(r->meshx); free(r->meshy); free(r->vig); free(r->polar);
     free(r);
 }
 
@@ -265,6 +297,7 @@ int rn_resize(renderer_t *r, int w, int h) {
     return alloc_bufs(r, w, h);
 }
 void rn_size(renderer_t *r, int *w, int *h) { *w = r->w; *h = r->h; }
+void rn_set_fast(renderer_t *r, int on) { if (r) r->fast = on ? 1 : 0; }
 float rn_time(renderer_t *r) { return r->t; }
 void rn_seed(renderer_t *r, uint32_t seed) { r->rng = seed ? seed : 1; }
 
@@ -435,6 +468,8 @@ static void job_warp(renderer_t *r, int y0, int y1) {
     const uint16_t *src = r->prev;
     int32_t m[9];   /* 12-bit fixed point: 65535 * 4096 * 3 fits in 32 bits, no 64-bit multiply in the inner loop */
     for (int i = 0; i < 9; i++) m[i] = (int32_t)(r->cmat[i] * r->decay * 4096);
+    const int diag = m[1] == 0 && m[2] == 0 && m[3] == 0 && m[5] == 0 && m[6] == 0 && m[7] == 0 && m[0] == m[4] && m[4] == m[8];
+    const int32_t m0 = m[0];
     for (int y = y0; y < y1; y++) {
         float fy = (y + 0.5f) * gy / h; int j = (int)fy; if (j >= gy) j = gy - 1; float ty = fy - j;
         int32_t tyq = (int32_t)(ty * 65536);
@@ -479,6 +514,9 @@ static void job_warp(renderer_t *r, int y0, int y1) {
                     int32_t t1 = p10[k] + (((int32_t)(p11[k] - p10[k]) * (int32_t)fx) >> 8);
                     c3[k] = t0 + (((t1 - t0) * (int32_t)fyq) >> 8);
                 }
+                if (diag) {   /* no colour drift: just the fade */
+                    for (int k = 0; k < 3; k++) { int32_t v = ((m0 * c3[k]) >> 12) - 40; dst[x * 4 + k] = (uint16_t)(v < 0 ? 0 : v > 65535 ? 65535 : v); }
+                } else
                 for (int k = 0; k < 3; k++) {
                     int32_t v = ((m[k * 3] * c3[0] + m[k * 3 + 1] * c3[1] + m[k * 3 + 2] * c3[2]) >> 12) - 40;
                     dst[x * 4 + k] = (uint16_t)(v < 0 ? 0 : v > 65535 ? 65535 : v);
@@ -500,6 +538,8 @@ static void job_field(renderer_t *r, int y0, int y1) {
     const float ph = S->phase, spin = S->spin_acc, huet = S->hue_acc;
     const viz_in_t *in = r->in;
     const float fbn = L->layer_fb ? clampf((1 - r->p->decay) * 5, 0.12f, 1) : 1;
+    float powlut[1024];
+    if (L->type == LT_LASERS) { float sharp = 6 + th * 60; for (int i = 0; i < 1024; i++) powlut[i] = powf(i / 1023.0f, sharp); }
     /* blobs: positions for this frame */
     float bx[12], by[12], brad[12]; int nb = (int)cnt; if (nb < 1) nb = 1; if (nb > 12) nb = 12;
     if (L->type == LT_BLOBS)
@@ -509,11 +549,15 @@ static void job_field(renderer_t *r, int y0, int y1) {
             by[k] = oy + 0.62f * fsin(u * 0.71f + k * 0.8f);
             float q = sz * 0.24f * (0.7f + 0.3f * fsin(u * 1.3f + k)); brad[k] = q * q;
         }
-    for (int y = y0; y < y1; y++) {
+    /* live screen: the smooth procedural fields are worked out once per 2x2 block (a quarter of the maths) */
+    const int fs = r->fast && L->type != LT_CLIP && L->type != LT_DOTS && L->type != LT_GRID ? 2 : 1;
+    const float half = fs == 2 ? 1.0f : 0.5f;
+    for (int y = y0; y < y1; y += fs) {
         uint16_t *row = buf + (size_t)y * w * 4;
-        float qy = -(y + 0.5f - r->h * 0.5f) * inv;
-        for (int x = 0; x < w; x++) {
-            float qx = (x + 0.5f - w * 0.5f) * inv;
+        uint16_t *row2 = fs == 2 && y + 1 < y1 ? row + (size_t)w * 4 : NULL;
+        float qy = -(y + half - r->h * 0.5f) * inv;
+        for (int x = 0; x < w; x += fs) {
+            float qx = (x + half - w * 0.5f) * inv;
             float px = qx - ox, py = qy - oy, v = 0, ci = 0;
             switch (L->type) {
             case LT_TUNNEL: {
@@ -562,7 +606,7 @@ static void job_field(renderer_t *r, int y0, int y1) {
                 float a = fatan2(py, px) + spin, rr = sqrtf(px * px + py * py);
                 int n = (int)cnt; if (n < 1) n = 1;
                 float u = 0.5f + 0.5f * fcos(a * n);
-                float sharp = 6 + th * 60; u = powf(u, sharp);
+                u = powlut[(int)(u * 1023)];
                 v = u * clampf(1.2f - rr / (sz * 1.6f + 0.1f), 0, 1); ci = fracf(rr * 0.4f + huet + a * (0.5f / PI));
                 break; }
             case LT_BLOBS: {
@@ -585,11 +629,12 @@ static void job_field(renderer_t *r, int y0, int y1) {
             case LT_SPIRAL: {
                 float rr = sqrtf(px * px + py * py) + 1e-4f, a = fatan2(py, px);
                 int arms = (int)cnt; if (arms < 1) arms = 1;
-                float u = a * arms + logf(rr) * (2.5f + sz * 6) - ph * 2 + spin * arms;
+                float lr = flog(rr);
+                float u = a * arms + lr * (2.5f + sz * 6) - ph * 2 + spin * arms;
                 float s = 0.5f + 0.5f * fsin(u);
                 float hard = 0.48f - th * 0.45f; if (hard < 0.02f) hard = 0.02f;
                 v = sstep(hard, 1 - hard, s) * clampf(rr * 2.2f, 0, 1) * clampf(1.6f - rr * 0.7f, 0, 1);
-                ci = fracf(logf(rr) * 0.2f + huet);
+                ci = fracf(lr * 0.2f + huet);
                 break; }
             case LT_CLIP: {
                 const clipframe_t *cf = r->clip;
@@ -602,10 +647,14 @@ static void job_field(renderer_t *r, int y0, int y1) {
                 else { uvx = px / (sc * r->asp); uvy = -py / (sc * r->asp / fit); }
                 float sxp = (uvx * 0.5f + 0.5f) * cf->w, syp = (uvy * 0.5f + 0.5f) * cf->h;
                 if (sxp < 0 || syp < 0 || sxp >= cf->w - 1 || syp >= cf->h - 1) { v = 0; break; }
-                int ix = (int)sxp, iy = (int)syp; float fx = sxp - ix, fy = syp - iy;
-                const uint8_t *q0 = cf->rgb + ((size_t)iy * cf->w + ix) * 3, *q1 = q0 + cf->w * 3;
+                int ix = (int)sxp, iy = (int)syp;
+                const uint8_t *q0 = cf->rgb + ((size_t)iy * cf->w + ix) * 3;
                 float cc[3];
-                for (int k = 0; k < 3; k++) { float a0 = q0[k] + (q0[k + 3] - q0[k]) * fx, a1 = q1[k] + (q1[k + 3] - q1[k]) * fx; cc[k] = (a0 + (a1 - a0) * fy) * (1.0f / 255); }
+                if (r->fast) for (int k = 0; k < 3; k++) cc[k] = q0[k] * (1.0f / 255);   /* screen: nearest (the clip is about canvas size) */
+                else {
+                    const uint8_t *q1 = q0 + cf->w * 3; float fx = sxp - ix, fy = syp - iy;
+                    for (int k = 0; k < 3; k++) { float a0 = q0[k] + (q0[k + 3] - q0[k]) * fx, a1 = q1[k] + (q1[k + 3] - q1[k]) * fx; cc[k] = (a0 + (a1 - a0) * fy) * (1.0f / 255); }
+                }
                 float lum = 0.3f * cc[0] + 0.59f * cc[1] + 0.11f * cc[2];
                 for (int k = 0; k < 3; k++) cc[k] = lum + (cc[k] - lum) * L->sat;
                 if (L->color == CM_TOON) for (int k = 0; k < 3; k++) cc[k] = floorf(cc[k] * 4 + 0.5f) / 4;
@@ -618,33 +667,74 @@ static void job_field(renderer_t *r, int y0, int y1) {
             }
             if (v <= 0.002f) continue;
             int pi = (int)(ci * 255.0f) & 255;
-            blend_px(row + x * 4, pal->r[pi], pal->g[pi], pal->b[pi], clampf(v * br * fbn, 0, 1), mode);
+            float al = clampf(v * br * fbn, 0, 1);
+            blend_px(row + x * 4, pal->r[pi], pal->g[pi], pal->b[pi], al, mode);
+            if (fs == 2) {
+                if (x + 1 < w) blend_px(row + (x + 1) * 4, pal->r[pi], pal->g[pi], pal->b[pi], al, mode);
+                if (row2) { blend_px(row2 + x * 4, pal->r[pi], pal->g[pi], pal->b[pi], al, mode); if (x + 1 < w) blend_px(row2 + (x + 1) * 4, pal->r[pi], pal->g[pi], pal->b[pi], al, mode); }
+            }
         }
     }
 }
 
-static inline void samp3(const uint16_t *src, int w, int h, float sx, float sy, float *c) {
-    int ix = (int)(sx + 65536) - 65536, iy = (int)(sy + 65536) - 65536;
-    int fx = (int)((sx - ix) * 256), fy = (int)((sy - iy) * 256);
-    if (ix < 0) { ix = 0; fx = 0; } else if (ix > w - 2) { ix = w - 2; fx = 256; }
-    if (iy < 0) { iy = 0; fy = 0; } else if (iy > h - 2) { iy = h - 2; fy = 256; }
-    const uint16_t *q0 = src + ((size_t)iy * w + ix) * 4, *q1 = q0 + w * 4;
-    for (int k = 0; k < 3; k++) {
-        int a0 = q0[k] * 256 + (q0[k + 4] - q0[k]) * fx, a1 = q1[k] * 256 + (q1[k + 4] - q1[k]) * fx;
-        c[k] = ((float)a0 + (float)(a1 - a0) * (fy * (1.0f / 256))) * (1.0f / (65535.0f * 256));
-    }
+/* post: canvas -> XRGB8888. All integer: a polar table for the kaleidoscope, 16.16 coordinates, a tone table. */
+static int32_t COS16[4096];   /* cos * 65536, 4096 steps per turn */
+static void init_cos16(void) { static int done; if (done) return; for (int i = 0; i < 4096; i++) COS16[i] = (int32_t)lrintf(cosf(i * TAU / 4096) * 65536); done = 1; }
+
+/* polar table of the canvas (radius in 1/16 pixel, angle 0..65535 per turn) */
+static void ensure_polar(renderer_t *r) {
+    if (r->polar && r->polar_w == r->w && r->polar_h == r->h) return;
+    free(r->polar);
+    r->polar = malloc((size_t)r->w * r->h * sizeof(uint32_t));
+    if (!r->polar) return;
+    r->polar_w = r->w; r->polar_h = r->h;
+    float cx = r->w * 0.5f, cy = r->h * 0.5f;
+    for (int y = 0; y < r->h; y++)
+        for (int x = 0; x < r->w; x++) {
+            float dx = x + 0.5f - cx, dy = cy - (y + 0.5f);
+            float rr = sqrtf(dx * dx + dy * dy) * 16, a = atan2f(dy, dx);
+            uint32_t ai = (uint32_t)(int32_t)lrintf(a * (65536.0f / TAU)) & 0xffff;
+            uint32_t ri = rr > 65535 ? 65535 : (uint32_t)rr;
+            r->polar[(size_t)y * r->w + x] = (ri << 16) | ai;
+        }
 }
 
-/* post: canvas -> XRGB8888 */
+static inline void samp_i(const uint16_t *src, int w, int h, int32_t sx, int32_t sy, int *c) {   /* 16.16 coords, bilinear */
+    int ix = sx >> 16, iy = sy >> 16, fx = (sx >> 8) & 255, fy = (sy >> 8) & 255;
+    if (ix < 0) { ix = 0; fx = 0; } else if (ix > w - 2) { ix = w - 2; fx = 255; }
+    if (iy < 0) { iy = 0; fy = 0; } else if (iy > h - 2) { iy = h - 2; fy = 255; }
+    const uint16_t *q0 = src + ((size_t)iy * w + ix) * 4, *q1 = q0 + w * 4;
+    for (int k = 0; k < 3; k++) {
+        int a0 = q0[k] + (((q0[k + 4] - q0[k]) * fx) >> 8), a1 = q1[k] + (((q1[k + 4] - q1[k]) * fx) >> 8);
+        c[k] = a0 + (((a1 - a0) * fy) >> 8);
+    }
+}
+static inline int samp_1(const uint16_t *src, int w, int h, int32_t sx, int32_t sy, int k) {
+    int ix = sx >> 16, iy = sy >> 16, fx = (sx >> 8) & 255, fy = (sy >> 8) & 255;
+    if (ix < 0) { ix = 0; fx = 0; } else if (ix > w - 2) { ix = w - 2; fx = 255; }
+    if (iy < 0) { iy = 0; fy = 0; } else if (iy > h - 2) { iy = h - 2; fy = 255; }
+    const uint16_t *q0 = src + ((size_t)iy * w + ix) * 4 + k, *q1 = q0 + w * 4;
+    int a0 = q0[0] + (((q0[4] - q0[0]) * fx) >> 8), a1 = q1[0] + (((q1[4] - q1[0]) * fx) >> 8);
+    return a0 + (((a1 - a0) * fy) >> 8);
+}
+
+static inline int samp_n1(const uint16_t *src, int w, int h, int32_t sx, int32_t sy, int k) {   /* nearest, one channel */
+    int ix = (sx + 32768) >> 16, iy = (sy + 32768) >> 16;
+    ix = ix < 0 ? 0 : ix > w - 1 ? w - 1 : ix; iy = iy < 0 ? 0 : iy > h - 1 ? h - 1 : iy;
+    return src[((size_t)iy * w + ix) * 4 + k];
+}
+static inline void samp_n(const uint16_t *src, int w, int h, int32_t sx, int32_t sy, int *c) {
+    int ix = (sx + 32768) >> 16, iy = (sy + 32768) >> 16;
+    ix = ix < 0 ? 0 : ix > w - 1 ? w - 1 : ix; iy = iy < 0 ? 0 : iy > h - 1 ? h - 1 : iy;
+    const uint16_t *q = src + ((size_t)iy * w + ix) * 4; c[0] = q[0]; c[1] = q[1]; c[2] = q[2];
+}
 static void job_post(renderer_t *r, int y0, int y1) {
     const preset_t *p = r->p; const perf_t *pf = r->pf;
     const int w = r->w, h = r->h;
     const uint16_t *src = r->ovl;
     const float env = r->post_env;
     int kal = p->kaleido, mir = p->mirror;
-    float kspin = r->t * p->kal_spin * 0.15f;
     float punch = 1.0f / (1.0f + p->punch * env * 0.25f + pf->punch_add * 0.3f);
-    float shx = r->shake_x, shy = r->shake_y;
     float split = (p->rgb_split * (0.3f + env) + pf->split_add * 1.5f) * r->s * 0.02f;
     float contrast = p->contrast, sat = p->sat, bright = p->bright * pf->bright;
     float inv = clampf(p->invert * env + pf->inv_add, 0, 1);
@@ -652,7 +742,7 @@ static void job_post(renderer_t *r, int y0, int y1) {
     float echo = p->echo, vig = p->vignette, scan = p->scan;
     int pix = (int)((p->pixelate * (0.5f + env) + pf->pix_add) * 10); if (pix < 1) pix = 1;
     float post_lv = p->posterize > 0.02f ? 2 + (1 - p->posterize) * 14 : 0;
-    float s = r->s, cxp = w * 0.5f, cyp = h * 0.5f;
+    float cxp = w * 0.5f, cyp = h * 0.5f;
     uint8_t tone[1024];
     for (int i = 0; i < 1024; i++) {
         float v = i / 512.0f;
@@ -662,15 +752,27 @@ static void job_post(renderer_t *r, int y0, int y1) {
         if (post_lv > 0) v = floorf(v * post_lv + 0.5f) / post_lv;
         tone[i] = (uint8_t)(clampf(v, 0, 1) * 255 + 0.5f);
     }
-    int ident = kal < 2 && mir == 0 && pix <= 1 && fabsf(punch - 1) < 0.002f && fabsf(shx) * s < 0.05f && fabsf(shy) * s < 0.05f && split < 0.5f && echo <= 0.01f;
-    int fast_sat = fabsf(sat - 1) < 0.01f;
+    int ident = kal < 2 && mir == 0 && pix <= 1 && fabsf(punch - 1) < 0.002f && fabsf(r->shake_x) * r->s < 0.05f &&
+                fabsf(r->shake_y) * r->s < 0.05f && split < 0.5f && echo <= 0.01f;
+    int sat256 = (int)lrintf(sat * 256), fast_sat = sat256 == 256;
     int vigq = (int)(vig * 256), invq = (int)(inv * 256), strq = (int)(strobe * 255);
+    int black = pf->blackout;
+    const int fastp = r->fast;
+    /* transform: source = centre + (dest - centre) * punch + shake, in 16.16 */
+    int32_t P = (int32_t)lrintf(punch * 65536);
+    int32_t shx = (int32_t)lrintf(r->shake_x * r->s * 65536), shy = (int32_t)lrintf(-r->shake_y * r->s * 65536);
+    int32_t cxq = (int32_t)lrintf((cxp - 0.5f) * 65536), cyq = (int32_t)lrintf((cyp - 0.5f) * 65536);
+    int32_t spq = (int32_t)lrintf(split * 65536), E6 = 39322;   /* echo: 0.6 */
+    int echo_q = (int)(echo * 256 * 0.6f);
+    uint32_t kspin = (uint32_t)(int32_t)lrintf(r->t * p->kal_spin * 0.15f * (65536.0f / TAU)) & 0xffff;
+    uint32_t seg = kal >= 2 ? 65536u / (uint32_t)kal : 65536;
+    if (kal >= 2) { init_cos16(); if (!r->polar || r->polar_w != w || r->polar_h != h) kal = 0; }
     for (int y = y0; y < y1; y++) {
         uint32_t *o = r->out + (size_t)y * r->stride;
         int scanq = (scan > 0 && (y & 1)) ? (int)(256 - scan * 128) : 256;
-        if (ident && fast_sat && !pf->blackout) {   /* the common case, all integer */
+        const uint8_t *vr = r->vig + (size_t)y * w;
+        if (ident && fast_sat && !black) {   /* the common case */
             const uint16_t *q = src + (size_t)y * w * 4;
-            const uint8_t *vr = r->vig + (size_t)y * w;
             for (int x = 0; x < w; x++, q += 4) {
                 int vg = 256 - ((vigq * vr[x]) >> 8);
                 uint32_t px = 0;
@@ -684,48 +786,53 @@ static void job_post(renderer_t *r, int y0, int y1) {
             }
             continue;
         }
+        int yy = y;
+        if (pix > 1) yy = (y / pix) * pix + pix / 2;
+        if ((mir == 2 || mir == 3) && yy < h / 2) yy = h - 1 - yy;   /* top half shows the bottom half, mirrored */
+        if (yy >= h) yy = h - 1;
+        int32_t dyq = (int32_t)(((int64_t)(((int32_t)yy << 16) - cyq) * P) >> 16);
         for (int x = 0; x < w; x++) {
-            float c[3];
-            if (ident) {
-                const uint16_t *q = src + ((size_t)y * w + x) * 4;
-                c[0] = q[0] * (1.0f / 65535); c[1] = q[1] * (1.0f / 65535); c[2] = q[2] * (1.0f / 65535);
-                goto tone_part;
-            }
-            float qx = (x + 0.5f - cxp) / s, qy = (y + 0.5f - cyp) / s;
-            if (pix > 1) { qx = (floorf((x) / (float)pix) * pix + pix * 0.5f - cxp) / s; qy = (floorf((y) / (float)pix) * pix + pix * 0.5f - cyp) / s; }
-            if (mir == 1 || mir == 3) qx = -fabsf(qx);
-            if (mir == 2 || mir == 3) qy = fabsf(qy);
+            int xx = x;
+            if (pix > 1) { xx = (x / pix) * pix + pix / 2; if (xx >= w) xx = w - 1; }
+            if ((mir == 1 || mir == 3) && xx >= w / 2) xx = w - 1 - xx;
+            int32_t sx, sy;
             if (kal >= 2) {
-                float rr = sqrtf(qx * qx + qy * qy), a = fatan2(qy, qx) + kspin, seg = TAU / kal;
-                float u = a / seg; u = (u - floorf(u)) * seg; if (u > seg * 0.5f) u = seg - u;
-                qx = rr * fcos(u - kspin); qy = rr * fsin(u - kspin);
+                uint32_t pr = r->polar[(size_t)yy * w + xx];
+                uint32_t a = ((pr & 0xffff) + kspin) & 0xffff, u = a % seg;
+                if (u > seg / 2) u = seg - u;
+                uint32_t ao = (u - kspin) & 0xffff;
+                int32_t rad = (int32_t)(pr >> 16);                 /* 1/16 px */
+                int32_t ci = COS16[ao >> 4], si = COS16[((ao >> 4) + 3072) & 4095];   /* sin = cos(a - 90deg) */
+                int32_t dx = (int32_t)(((int64_t)rad * ci) >> 4), dy = -(int32_t)(((int64_t)rad * si) >> 4);   /* 16.16 px */
+                sx = cxq + (int32_t)(((int64_t)dx * P) >> 16) + shx;
+                sy = cyq + (int32_t)(((int64_t)dy * P) >> 16) + shy;
+            } else {
+                sx = cxq + (int32_t)(((int64_t)(((int32_t)xx << 16) - cxq) * P) >> 16) + shx;
+                sy = cyq + dyq + shy;
             }
-            qx = qx * punch + shx; qy = qy * punch + shy;
-            float sx = qx * s + cxp - 0.5f, sy = qy * s + cyp - 0.5f;
-            samp3(src, w, h, sx, sy, c);
-            if (split >= 0.5f) { float t3[3]; samp3(src, w, h, sx + split, sy, t3); c[0] = t3[0]; samp3(src, w, h, sx - split, sy, t3); c[2] = t3[2]; }
-            if (echo > 0.01f) {
-                float ex = (qx * 0.6f) * s + cxp, ey = (qy * 0.6f) * s + cyp;
-                int ix = (int)ex, iy = (int)ey;
-                if (ix >= 0 && iy >= 0 && ix < w && iy < h) {
-                    const uint16_t *q = src + ((size_t)iy * w + ix) * 4;
-                    for (int k = 0; k < 3; k++) { float e2 = q[k] * (1.0f / 65535) * echo; if (e2 > c[k]) c[k] = c[k] + (e2 - c[k]) * 0.6f; }
-                }
+            int c[3];
+            samp_i(src, w, h, sx, sy, c);
+            if (spq >= 32768) {   /* screen: the split channels and the echo sample the nearest pixel (they are blurred colour anyway) */
+                if (fastp) { c[0] = samp_n1(src, w, h, sx + spq, sy, 0); c[2] = samp_n1(src, w, h, sx - spq, sy, 2); }
+                else { c[0] = samp_1(src, w, h, sx + spq, sy, 0); c[2] = samp_1(src, w, h, sx - spq, sy, 2); }
             }
-        tone_part:;
-            float lum = 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+            if (echo_q) {
+                int e[3]; int32_t ex = cxq + (int32_t)(((int64_t)(sx - cxq) * E6) >> 16), ey = cyq + (int32_t)(((int64_t)(sy - cyq) * E6) >> 16);
+                if (fastp) samp_n(src, w, h, ex, ey, e); else samp_i(src, w, h, ex, ey, e);
+                for (int k = 0; k < 3; k++) { int e2 = (e[k] * echo_q) >> 8; if (e2 > c[k]) c[k] += ((e2 - c[k]) * 154) >> 8; }
+            }
+            int lum = (77 * c[0] + 150 * c[1] + 29 * c[2]) >> 8;
+            int vg = 256 - ((vigq * vr[x]) >> 8);
             uint32_t px = 0;
-            int vg = 256 - ((vigq * r->vig[(size_t)y * w + x]) >> 8);
             for (int k = 0; k < 3; k++) {
-                float v = lum + (c[k] - lum) * sat;
-                int li = (int)(v * 512); li = li < 0 ? 0 : li > 1023 ? 1023 : li;
-                int iv = (tone[li] * vg * scanq) >> 16;
+                int v = fast_sat ? c[k] : lum + (((c[k] - lum) * sat256) >> 8);
+                v = v < 0 ? 0 : v > 131071 ? 131071 : v;
+                int iv = (tone[v >> 7] * vg * scanq) >> 16;
                 if (invq) iv += ((255 - 2 * iv) * invq) >> 8;
                 iv += strq;
                 px = (px << 8) | (uint32_t)(iv > 255 ? 255 : iv < 0 ? 0 : iv);
             }
-            if (pf->blackout) px = 0;
-            o[x] = px;
+            o[x] = black ? 0 : px;
         }
     }
 }
@@ -1091,6 +1198,7 @@ void rn_frame(renderer_t *r, const preset_t *p, const perf_t *pf, const viz_in_t
     if (srchit(in, p->flash_src)) r->flash_env = 1; else r->flash_env *= powf(0.7f, dtk);
     if (p->shake > 0 && srchit(in, p->flash_src)) { r->shake_x = (frnd(r) - 0.5f) * p->shake * 0.1f; r->shake_y = (frnd(r) - 0.5f) * p->shake * 0.1f; }
     r->shake_x *= powf(0.8f, dtk); r->shake_y *= powf(0.8f, dtk);
+    if (p->kaleido >= 2) ensure_polar(r);
     par(r, JOB_POST);
     r->ovl = keep;
 }

@@ -3,7 +3,7 @@
 #   cmake --build build --config Release
 # Options: JV_VST2=ON builds the VST2 plug-in from the freely written ABI in vst2abi/. JV_TESTS=ON builds the tests.
 cmake_minimum_required(VERSION 3.22)
-project(JFVizDesktop VERSION 1.3.1 LANGUAGES C CXX)
+project(JFVizDesktop VERSION 1.4.0 LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,9 @@ else()
   FetchContent_MakeAvailable(juce)
 endif()
 
+# the MPC engine (C): desktop mode (compat.h threads, no MPC core pinning), up to 8 render threads
+set_source_files_properties(Source/mpc/render.c Source/mpc/presets.c Source/mpc/analysis.c Source/mpc/vstate.c
+  PROPERTIES COMPILE_DEFINITIONS "JV_DESKTOP=1;MAXTH=8")
 set(JV_CORE_SOURCES
   Source/Log.cpp
   Source/VizTypes.cpp

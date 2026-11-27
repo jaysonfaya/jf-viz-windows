@@ -1,6 +1,19 @@
-# JF VIZ Desktop 1.3.0 (JJ DA PLUG)
+# JF VIZ Desktop 1.4.0 (JJ DA PLUG)
 
 Audio-reaktiver Visualizer als Plugin für den PC: VST2 (für MPC 2), VST3, AU und Standalone. Ab 1.1.0 läuft darin **dieselbe Engine wie in JF VIZ auf der MPC Live**: dieselben 66 Presets (plus INIT), dieselben Formen, Farben und Effekte. Presets sind austauschbar.
+
+## Neu in 1.4.0
+
+- **Mehrere Clips auf den Pads:** Jedes Pad spielt seinen eigenen Clip, und zwar ab seinem eigenen Start- bis zu seinem End-Punkt.
+  - CLIPS → **PICK MANY** → Clips anklicken. Die Reihenfolge zeigt `#1 > PAD 1`, `#2 > PAD 2` usw. Dann **PICKS TO PADS**.
+  - PADS → ein Pad anklicken → im **PAD EDITOR** den Clip wählen und START/END ziehen. **-1/+1** verschiebt um ein Bild.
+  - SCENES/16/8/4 (CHOP) schneidet weiterhin den Clip von Pad 1 auf alle 16 Pads.
+- **Q-Links mit Effekten**, im VIZ-Reiter und im Vollbild:
+  - 1–8: Intensität, Tempo, Farbe, Grösse, Form, Drehung, Spuren, Warp
+  - 9–16: **STROBE, ZOOM PUNCH, SHAKE, GLITCH, STUTTER, KALEIDO, ECHO, FADE OUT** (0 = aus)
+  - Das gleiche Layout hat JF VIZ 1.5 auf der MPC. Die Host-Parameter 1–16 sind genau diese Q-Links. Helligkeit, Richtung, Palette, RGB-Split, Spiegel, Preset und Beat-Empfindlichkeit folgen als Parameter 17–23.
+  - Hinweis VST2: Gespeicherte Automation, die nach Parameter-Nummer zugeordnet war, muss neu zugewiesen werden. Plugin-Zustände und Presets bleiben erhalten.
+- Gleiche Engine wie JF VIZ 1.5 auf der MPC.
 
 ## Installieren
 

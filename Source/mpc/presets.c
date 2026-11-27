@@ -2,11 +2,16 @@
  * Text format (user presets, the clipboard of the editor, the recorder): one "key=value" per line,
  * globals by name ("zoom=1.02"), layers as "L1.type=tunnel", "L1.size=0.8". Enums by name. */
 #include "render.h"
+#ifdef JV_DESKTOP
+#include "compat.h"   /* strcasecmp, M_PI with MSVC */
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "compat.h"
+#ifndef _WIN32
+#include <strings.h>
+#endif
 
 const char *const CAT_NAMES[NCATS] = { "TUNNEL", "LIQUID", "GEOMETRY", "PARTICLE", "WAVES", "RETRO", "PSYCHO", "CLIP", "JF" };
 const char *const LT_NAMES[LT_COUNT] = { "off", "wave", "wavering", "bars", "specring", "shape", "polytunnel", "particles",
@@ -311,8 +316,7 @@ static const char *const FACTORY[] = {
         "|logo size=.7 color=neon react=1 src=bass target=glow bright=1.1 trails=1"
         "|wavering count=1 size=.8 thick=.3 color=neon bright=.6",
     "JF KALEIDO|JF|decay=.94 zoom=1.02 kaleido=8 kal_spin=.3 hue_drift=.2"
-        /* desktop fix: was "logo ... x=.35" alone. The kaleidoscope's wedge turns once in ~140 s and often caught only the gaps of
-         * the logo: black for 40 s and more. Now the logo sits nearer the middle and turns slowly, and a ring always fills the wedge. */
+        /* was "logo ... x=.35" alone: the kaleidoscope's wedge often caught only the gaps of the logo (black for 40 s and more) */
         "|logo size=.5 color=rainbow react=.8 src=bass bright=.9 x=.1 spin=.25"
         "|wavering count=1 size=.55 thick=.25 color=rainbow react=.6 src=level bright=.5",
     "JF FIRE|JF|decay=.93 zoom=1.0 dy=.35 warp=.5 vignette=.5"
@@ -417,7 +421,7 @@ void preset_random(preset_t *p, uint32_t seed) {
     }
 }
 
-/* ---- desktop: the field tables for a generic editor (JF VIZ Desktop) */
+/* ---- desktop: the field tables for a generic editor (JF VIZ Desktop's editor) */
 int preset_field_count(int layer) { return layer ? NLF : NGF; }
 const char *preset_field_info(int layer, int i, int *type, float *lo, float *hi, const char *const **names, int *nnames) {
     const fdesc_t *f = layer ? (i >= 0 && i < NLF ? &LFD[i] : NULL) : (i >= 0 && i < NGF ? &GF[i] : NULL);
